@@ -115,7 +115,7 @@ func (a *SchemasService) GetTypeConfiguration(
 	ctx context.Context, req *repository.GetTypeConfigurationRequest,
 ) (*repository.GetTypeConfigurationResponse, error) {
 	_, err := RequireAnyScope(ctx,
-		ScopeSchemaAdmin,
+		ScopeSchemaAdmin, ScopeSchemaRead,
 	)
 	if err != nil {
 		return nil, err

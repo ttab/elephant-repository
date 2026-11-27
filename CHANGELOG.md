@@ -4,6 +4,18 @@ All notable changes to this project after v1.0.0 are documented here. The
 entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [Unreleased]
+
+Changes:
+
+- `Schemas.GetTypeConfiguration` accepts `schema_read` as well as
+  `schema_admin`. It was the one schema read that needed the scope that
+  registers and activates schemas, so a client that only plans changes, such
+  as elephant-environment reading the repository's state with its own
+  read-only credential, had to hold a write scope just to look. Writing a type
+  configuration with `ConfigureType` still requires `schema_admin`, and no
+  other method's scopes change.
+
 ## [v1.12.0] - 2026-11-23
 
 Changes:
