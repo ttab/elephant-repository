@@ -160,7 +160,7 @@ about:
 | `ListActive` | `schema_read`, `schema_admin` |
 
 `GetTypeConfiguration` used to require `schema_admin`, unlike every other read
-in this service. It accepts `schema_read` since the release after v1.12.0, so
+in this service. It accepts `schema_read` since v1.12.1, so
 that a client holding read scopes only, such as elephant-environment planning
 a configuration commit, can read a type's configuration without a scope that
 could change it. `ConfigureType` still requires `schema_admin`.
