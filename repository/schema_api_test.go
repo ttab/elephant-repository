@@ -412,6 +412,76 @@ func TestSchemaReadScopeRequired(t *testing.T) {
 	test.Mustf(t, err, "list active schemas with schema_read")
 }
 
+// TestTypeConfigurationReadScope checks that schema_read alone reads a type's
+// configuration but cannot change it. A client that only plans changes, such
+// as elephant-environment with its read-only credential, must not need the
+// scope that writes schemas to look at the repository's state.
+func TestTypeConfigurationReadScope(t *testing.T) {
+	if testing.Short() {
+		t.SkipNow()
+	}
+
+	t.Parallel()
+
+	logger := slog.New(test.NewLogHandler(t, slog.LevelError))
+
+	tc := testingAPIServer(t, logger, testingServerOptions{})
+
+	ctx := t.Context()
+
+	admin := tc.SchemasClient(t, itest.StandardClaims(t, "schema_admin"))
+
+	_, err := admin.ConfigureType(ctx,
+		&rpc_repository.ConfigureTypeRequest{
+			Type: "core/article",
+			Configuration: &rpc_repository.TypeConfiguration{
+				Variants: []string{"template"},
+			},
+		})
+	test.Mustf(t, err, "configure type with schema_admin")
+
+	reader := tc.SchemasClient(t, itest.StandardClaims(t, "schema_read"))
+
+	confResp, err := reader.GetTypeConfiguration(ctx,
+		&rpc_repository.GetTypeConfigurationRequest{
+			Type: "core/article",
+		})
+	test.Mustf(t, err, "get type configuration with schema_read")
+	test.EqualDiff(t,
+		[]string{"template"}, confResp.Configuration.Variants,
+		"expected schema_read to see the stored variants")
+
+	_, err = reader.ConfigureType(ctx,
+		&rpc_repository.ConfigureTypeRequest{
+			Type: "core/article",
+			Configuration: &rpc_repository.TypeConfiguration{
+				Variants: []string{"template", "other"},
+			},
+		})
+	isRPCError(t, err, "configure type with only schema_read",
+		connect.CodePermissionDenied)
+
+	// The refused write changed nothing.
+	confResp, err = reader.GetTypeConfiguration(ctx,
+		&rpc_repository.GetTypeConfigurationRequest{
+			Type: "core/article",
+		})
+	test.Mustf(t, err, "get type configuration after the refused write")
+	test.EqualDiff(t,
+		[]string{"template"}, confResp.Configuration.Variants,
+		"expected the refused write to leave the variants unchanged")
+
+	// A document scope is still not enough to read it.
+	docReader := tc.SchemasClient(t, itest.StandardClaims(t, "doc_read"))
+
+	_, err = docReader.GetTypeConfiguration(ctx,
+		&rpc_repository.GetTypeConfigurationRequest{
+			Type: "core/article",
+		})
+	isRPCError(t, err, "get type configuration with only doc_read",
+		connect.CodePermissionDenied)
+}
+
 // TestValidateAndPruneScopeRequired checks that Validate and Prune require a
 // write scope. Both used to have no scope check, so any caller — including an
 // unauthenticated one — could have the server validate arbitrary documents.

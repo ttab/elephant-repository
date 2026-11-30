@@ -833,7 +833,7 @@ per-document ACL check.
 | `meta_doc_write_all` | Write meta documents, bypassing the meta-write ACL only |
 | `asset_upload` | Create uploads |
 | `eventlog_read` | Read the eventlog over RPC, SSE and websocket |
-| `schema_read` | Read schemas, generations, exemplars |
+| `schema_read` | Read schemas, generations, exemplars, type configuration |
 | `schema_admin` | Register and activate schemas and generations; configure types; meta types; deprecations |
 | `workflow_admin` | Statuses, status rules, workflows |
 | `metrics_read` | Read document metrics and kinds |

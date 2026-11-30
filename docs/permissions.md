@@ -147,7 +147,7 @@ about:
 | `GetAllActive` | `schema_read`, `schema_admin` |
 | `ListGenerations` | `schema_read`, `schema_admin` |
 | `GetExemplars` | `schema_read`, `schema_admin` |
-| `GetTypeConfiguration` | `schema_admin` |
+| `GetTypeConfiguration` | `schema_read`, `schema_admin` |
 | `ConfigureType` | `schema_admin` |
 | `RegisterGeneration` | `schema_admin` |
 | `SetActive` | `schema_admin` |
@@ -159,8 +159,11 @@ about:
 | `GetMetaTypes` | `schema_read`, `schema_admin` |
 | `ListActive` | `schema_read`, `schema_admin` |
 
-`GetTypeConfiguration` requires `schema_admin` rather than `schema_read`, unlike
-every other read in this service.
+`GetTypeConfiguration` used to require `schema_admin`, unlike every other read
+in this service. It accepts `schema_read` since the release after v1.12.0, so
+that a client holding read scopes only, such as elephant-environment planning
+a configuration commit, can read a type's configuration without a scope that
+could change it. `ConfigureType` still requires `schema_admin`.
 
 `GetDocumentTypes` also accepts `doc_read`, unlike the other two enumerations.
 Knowing which document types exist is part of reading documents, so a client
