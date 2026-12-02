@@ -16,12 +16,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	rpc_newsdoc "github.com/ttab/elephant-api/newsdoc"
 	rpc "github.com/ttab/elephant-api/repository"
 	"github.com/ttab/elephant-api/repositorysocket"
 	itest "github.com/ttab/elephant-repository/internal/test"
 	"github.com/ttab/elephant-repository/repository"
 	"github.com/ttab/elephantine"
 	"github.com/ttab/elephantine/test"
+	"github.com/ttab/newsdoc"
 	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -553,6 +555,182 @@ func TestIntegrationSocketPartial(t *testing.T) {
 	test.Mustf(t, err, "close socket gracefully")
 }
 
+// TestIntegrationSocketIncludedAccess checks that a document set only sends
+// updates for an included document to a subscriber who may read it, removes the
+// document when the subscriber loses access, and includes it again when they
+// regain it.
+func TestIntegrationSocketIncludedAccess(t *testing.T) {
+	if testing.Short() {
+		t.SkipNow()
+	}
+
+	ctx := t.Context()
+	logger := slog.New(test.NewLogHandler(t, slog.LevelInfo))
+
+	// Reuse the TestIntegrationSocket testdata for config and documents.
+	testdata := filepath.Join("..", "testdata")
+	socketDir := filepath.Join(testdata, "TestIntegrationSocket")
+	docsDir := filepath.Join(socketDir, "documents")
+
+	tc := testingAPIServer(t, logger, testingServerOptions{
+		RunArchiver:        true,
+		RunEventlogBuilder: true,
+		ConfigDirectory:    filepath.Join(socketDir, "config"),
+	})
+
+	writerClaims := itest.Claims(t, "writer", "doc_read doc_write")
+	readerClaims := itest.Claims(t, "reader", "doc_read")
+
+	writer := tc.DocumentsClient(t, writerClaims)
+	reader := tc.DocumentsClient(t, readerClaims)
+
+	// The article gets the default ACL, which only grants the writer
+	// access.
+	lossUUID := writeDoc(t, writer, docsDir, "loss", nil)
+
+	// The planning that includes the article is shared with the reader.
+	var plan newsdoc.Document
+
+	err := elephantine.UnmarshalFile(
+		filepath.Join(docsDir, "loss_plan.json"), &plan)
+	test.Mustf(t, err, "unmarshal planning")
+
+	_, err = writer.Update(ctx, &rpc.UpdateRequest{
+		Uuid:     plan.UUID,
+		Document: rpc_newsdoc.DocumentToRPC(plan),
+		Acl: []*rpc.ACLEntry{
+			{Uri: writerClaims.Subject, Permissions: []string{"r", "w"}},
+			{Uri: readerClaims.Subject, Permissions: []string{"r"}},
+		},
+	})
+	test.Mustf(t, err, "write planning")
+
+	conn, resp := dialSocket(t, tc, reader, readerClaims)
+
+	const subCall = "6f1f3f0e-8a52-4a43-9d6c-5d8f0b0d8d6e"
+
+	makeCall(t, conn, &repositorysocket.Call{
+		CallId: subCall,
+		GetDocuments: &repositorysocket.GetDocuments{
+			SetName: "planning",
+			Type:    "core/planning-item",
+			Timespan: &rpc.Timespan{
+				From: "2025-11-14T00:00:00Z",
+				To:   "2025-11-14T23:59:59Z",
+			},
+			Include: []string{
+				".meta(type='core/assignment').links(rel='deliverable')@{uuid:doc}",
+			},
+		},
+	})
+
+	_, err = resp.AwaitResponse(subCall, nil, 2*time.Second)
+	test.Mustf(t, err, "subscribe to document set")
+
+	setReaderAccess := func(perms []string, what string) {
+		t.Helper()
+
+		_, err := writer.Update(ctx, &rpc.UpdateRequest{
+			Uuid: lossUUID,
+			Acl: []*rpc.ACLEntry{
+				{Uri: readerClaims.Subject, Permissions: perms},
+			},
+		})
+		test.Mustf(t, err, "%s", what)
+	}
+
+	awaitInclusion := func(version int64, what string) {
+		t.Helper()
+
+		_, err := resp.AwaitResponse(subCall, func(r *repositorysocket.Response) bool {
+			if r.InclusionBatch == nil {
+				return false
+			}
+
+			for _, d := range r.InclusionBatch.Documents {
+				if d.Uuid != lossUUID {
+					continue
+				}
+
+				return d.State.GetMeta().GetCurrentVersion() == version &&
+					d.State.GetDocument() != nil
+			}
+
+			return false
+		}, 2*time.Second)
+		test.Mustf(t, err, "%s", what)
+	}
+
+	// Access is checked when an event is processed, not as of when it was
+	// written. Events are processed in order, so a planning version the
+	// reader has received means that everything before it has been
+	// processed, and access can be changed without racing it.
+	planVersion := int64(1)
+
+	syncPlanning := func() {
+		t.Helper()
+
+		writeDoc(t, writer, docsDir, "loss_plan", nil)
+
+		planVersion++
+
+		_, err := resp.AwaitDocumentUpdate(
+			subCall, plan.UUID, planVersion, 2*time.Second)
+		test.Mustf(t, err, "get version %d of the planning", planVersion)
+	}
+
+	// Changes the reader may not see.
+	writeDoc(t, writer, docsDir, "loss", []*rpc.StatusUpdate{
+		{Name: "usable"},
+	})
+
+	syncPlanning()
+
+	setReaderAccess([]string{"r"}, "grant the reader access to the article")
+	awaitInclusion(2,
+		"get the article as an inclusion once access was granted")
+
+	writeDoc(t, writer, docsDir, "loss", nil)
+
+	visible, err := resp.AwaitDocumentUpdate(subCall, lossUUID, 3, 2*time.Second)
+	test.Mustf(t, err, "get the article update while the reader has access")
+
+	test.Equalf(t, true, visible.DocumentUpdate.Included,
+		"the article update is marked as included")
+	test.Equalf(t, true, visible.DocumentUpdate.Document != nil,
+		"the article update carries the document")
+
+	setReaderAccess([]string{}, "revoke the reader's access to the article")
+
+	_, err = resp.AwaitResponse(subCall, func(r *repositorysocket.Response) bool {
+		return r.Removed != nil && r.Removed.DocumentUuid == lossUUID
+	}, 2*time.Second)
+	test.Mustf(t, err, "get a removal once access was revoked")
+
+	// Another change the reader may not see.
+	writeDoc(t, writer, docsDir, "loss", nil)
+
+	syncPlanning()
+
+	setReaderAccess([]string{"r"}, "grant the reader access again")
+	awaitInclusion(4,
+		"get the article as an inclusion once access was granted again")
+
+	// The only article update the reader may have received is version 3,
+	// everything else arrives as an inclusion or a removal.
+	for _, r := range resp.Responses() {
+		u := r.DocumentUpdate
+		if u == nil || u.Event == nil || u.Event.Uuid != lossUUID {
+			continue
+		}
+
+		if u.Event.Event != "document" || u.Event.Version != 3 {
+			t.Errorf("got an unexpected %q event for version %d of the article",
+				u.Event.Event, u.Event.Version)
+		}
+	}
+}
+
 func TestIntegrationSocketEventlog(t *testing.T) {
 	if testing.Short() {
 		t.SkipNow()
@@ -969,17 +1147,27 @@ func dialEventlogSocket(
 ) (rpc.Documents, *websocket.Conn, *responseCollection) {
 	t.Helper()
 
+	claims := itest.StandardClaims(t, "doc_read doc_write eventlog_read")
+	client := tc.DocumentsClient(t, claims)
+	conn, rc := dialSocket(t, tc, client, claims)
+
+	return client, conn, rc
+}
+
+// dialSocket opens a websocket session through a socket token from client and
+// authenticates it with claims, returning a started response collection.
+func dialSocket(
+	t *testing.T, tc TestContext,
+	client rpc.Documents, claims elephantine.JWTClaims,
+) (*websocket.Conn, *responseCollection) {
+	t.Helper()
+
 	ctx := t.Context()
-
-	scopes := "doc_read doc_write eventlog_read"
-
-	client := tc.DocumentsClient(t, itest.StandardClaims(t, scopes))
 
 	serverURL, err := url.Parse(tc.Server.URL)
 	test.Mustf(t, err, "parse server URL")
 
-	token, err := itest.AccessToken(tc.SigningKey,
-		itest.StandardClaims(t, scopes))
+	token, err := itest.AccessToken(tc.SigningKey, claims)
 	test.Mustf(t, err, "create access token")
 
 	tokenResp, err := client.GetSocketToken(ctx, &rpc.GetSocketTokenRequest{})
@@ -1021,7 +1209,7 @@ func dialEventlogSocket(
 
 	go rc.ReadResponses(t, conn)
 
-	return client, conn, rc
+	return conn, rc
 }
 
 // eventlogHasEvent reports whether resp carries an eventlog event for docUUID.

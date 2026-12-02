@@ -4,6 +4,26 @@ All notable changes to this project after v1.0.0 are documented here. The
 entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [Unreleased]
+
+**Behaviour change:** a document set now follows the subscriber's read access
+to included documents. Losing access to an included document sends it as
+removed, and regaining access sends it again in an inclusion batch with its
+current meta and document. ACL events now reach the set's processing even when
+it was opened without `include_acls`, so an ACL change takes effect when it
+happens rather than at the document's next version or status. Without
+`include_acls` the ACL event itself is still not sent, except when it adds a
+document to the set, which a set document regaining access now does.
+
+Changes:
+
+- A document set no longer sends updates about an included document to a
+  subscriber who may not read it. Only the inclusion batch that first
+  announced an included document was access-checked, so new versions of an
+  unreadable included document went out with full meta and document, and its
+  status, workflow and ACL events went out too, as did those of a document the
+  subscriber had lost access to.
+
 ## [v1.12.1] - 2026-11-30
 
 Changes:
