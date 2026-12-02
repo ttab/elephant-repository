@@ -104,10 +104,8 @@ func (ds *documentSet) getIdentity() []string {
 
 func (ds *documentSet) handleDocStreamItem(items []DocumentStreamItem) {
 	for _, item := range items {
-		if item.Event.Event == TypeACLUpdate && !ds.includeACL {
-			continue
-		}
-
+		// ACL events are processed even when the set doesn't send
+		// them, as they change what the subscriber may read.
 		select {
 		case <-ds.oosErr:
 			return
@@ -348,6 +346,7 @@ func (ds *documentSet) ProcessingLoop(ctx context.Context) {
 
 			isDelete := item.Event.Event == TypeDeleteDocument
 			isDocVersion := item.Event.Event == TypeDocumentVersion
+			isACL := item.Event.Event == TypeACLUpdate
 			hasAccess := true
 
 			// Don't do access checks for delete events.
@@ -386,11 +385,42 @@ func (ds *documentSet) ProcessingLoop(ctx context.Context) {
 			// Is an add if it's a new document version or if the
 			// document is new to the set.
 			isAdd := !isRemove && shouldBeInSet && (isDocVersion || !isInSet)
+			// Inclusions are recorded whether or not the
+			// subscriber may read them, so each inclusion tracks
+			// whether it is visible to the subscriber.
+			inc := ds.included[item.Event.UUID]
+			wasReadable := inc != nil && inc.Readable
+			// Deletes skip the access check, so they keep the
+			// visibility the inclusion already had.
+			readable := isIncluded && hasAccess &&
+				(!isDelete || wasReadable)
+
+			if inc != nil {
+				inc.Readable = readable
+			}
+
+			// Changes in visibility are only signalled for included
+			// documents that the set itself doesn't account for;
+			// set documents enter and leave the set instead.
+			inclusionOnly := isIncluded && !shouldBeInSet && !isInSet
+			// Losing access removes the included document, and
+			// regaining it includes the document again.
+			lostAccess := inclusionOnly && wasReadable && !readable
+			gainedAccess := inclusionOnly && !wasReadable && readable
+			// An included document is only emitted to a
+			// subscriber that may read it. A document the
+			// subscriber just regained access to is sent with the
+			// inclusion changes instead.
+			emitIncluded := readable && !gainedAccess
 			// Should the document state be included.
-			withState := isAdd || (includeDoc && isDocVersion)
+			withState := isAdd || (includeDoc && isDocVersion && emitIncluded)
+			// ACL events are only sent as updates to sets that
+			// asked for them, unless they add the document to the
+			// set.
+			sendEvent := !isACL || ds.includeACL || isAdd
 			// Is an update affecting a document that either should
 			// be in the set, or is included by a document.
-			isUpdate := shouldBeInSet || isIncluded
+			isUpdate := sendEvent && (shouldBeInSet || emitIncluded)
 
 			var inclusionChanges []inclusionChange
 
@@ -404,8 +434,17 @@ func (ds *documentSet) ProcessingLoop(ctx context.Context) {
 			switch {
 			case isUpdate:
 				ds.emitItem(ctx, item, withState, shouldBeInSet)
-			case isRemove:
+			case isRemove, lostAccess:
 				ds.emitRemove(ctx, item.Event.UUID)
+			}
+
+			if gainedAccess {
+				inclusionChanges = append(inclusionChanges,
+					inclusionChange{
+						UUID:    item.Event.UUID,
+						Change:  changeAdd,
+						LoadDoc: includeDoc,
+					})
 			}
 
 			// This is where we emit information about included
@@ -524,6 +563,15 @@ func (ds *documentSet) handleInclusionChanges(
 
 	for _, docUUID := range access {
 		canRead[docUUID] = true
+	}
+
+	for _, change := range changes {
+		inc := ds.included[change.UUID]
+		if change.Change == changeRemoved || inc == nil {
+			continue
+		}
+
+		inc.Readable = canRead[change.UUID]
 	}
 
 	for _, change := range changes {
@@ -694,6 +742,10 @@ type incDocument struct {
 	// GetDocCount is a counter for the number of include specs that were
 	// annotated with doc.
 	GetDocCount int
+	// Readable is true when the subscriber may read the document. Updates
+	// for an unreadable document are not sent, and a change in it is sent
+	// as a removal or an inclusion.
+	Readable bool
 }
 
 const (

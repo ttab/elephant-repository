@@ -219,3 +219,14 @@ with:
 |---|---|---|
 | `GetDocuments` | `doc_read`, `doc_read_all`, `doc_admin`, none of them restricted | Read, filters; `doc_read_all` bypasses it |
 | `GetEventlog` | `eventlog_read` | Read, filters; `doc_read_all` bypasses it |
+
+A document set checks read access for every event it sends, included documents
+as well as the set's own, with the subscriber's identity at the time the event
+is processed. An included document the subscriber may not read is announced in
+the inclusion batch as a bare UUID, and no event about it is sent. When the
+subscriber loses read access to an included document it is sent as removed, and
+when they regain it, it is sent again in an inclusion batch with its current
+state. ACL events are processed for this even when the set was opened without
+`include_acls`; they are then only sent when they add a document to the set. A
+change in the subscriber's units is not an event, so it re-checks nothing until
+the document next changes.
