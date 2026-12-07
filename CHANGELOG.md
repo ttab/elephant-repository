@@ -43,7 +43,7 @@ Changes:
   `generation.json`. For a classical signature that is the whole string, as
   before; for a hybrid one it is the string without its signature segment.
   `GET /signing-keys` and `signing-keys/<kid>.json` carry `AKP` JWKs for
-  hybrid keys beside the `EC` ones. (ELE-1870)
+  hybrid keys beside the `EC` ones. (#661)
 - The archive reader verifies hybrid ECDSA P-384 + ML-DSA-87 signatures as
   well as the existing ones, and `GET /signing-keys` and
   `signing-keys/<kid>.json` can carry the `AKP` keys behind them. Nothing is
