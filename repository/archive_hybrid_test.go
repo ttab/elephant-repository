@@ -665,43 +665,38 @@ func TestArchiveHybridFromStart(t *testing.T) {
 			"a hybrid ref has four segments")
 	}
 
-	// Wait for the archivers to have recorded what they have written, so
-	// that nothing is being written while we look.
-	eventually(t, "the archivers to settle", func() error {
-		q := postgres.New(tc.DB)
+	// Every object in the archive is signed, and verifies. The public
+	// keys are the one thing that isn't signed.
+	//
+	// The archivers may still be at it: the generation has more than one
+	// event to archive, and a sidecar is written before its object. So
+	// take listings until one has a sidecar for every object.
+	var signed []string
 
-		events, err := q.GetEventlogArchiver(ctx, 1)
-		if err != nil {
-			return fmt.Errorf("get eventlog archiver position: %w", err)
+	eventually(t, "the archive to settle", func() error {
+		var sidecars int
+
+		signed = signed[:0]
+
+		for _, key := range listObjectKeys(t, tc.Env.S3, tc.Env.Bucket, "") {
+			switch {
+			case repo.IsSignatureSidecar(key):
+				sidecars++
+			case strings.HasPrefix(key, "signing-keys/"):
+			default:
+				signed = append(signed, key)
+			}
 		}
 
-		generations, err := q.GetSchemaGenerationArchiver(ctx)
-		if err != nil {
-			return fmt.Errorf("get generation archiver position: %w", err)
-		}
-
-		if events.Position < 1 || generations.Position < 1 {
-			return errors.New("not archived yet")
+		if len(signed) != sidecars {
+			return fmt.Errorf("%d signed objects and %d sidecars",
+				len(signed), sidecars)
 		}
 
 		return nil
 	})
 
-	// Every object in the archive is signed, and verifies. The public
-	// keys are the one thing that isn't signed.
-	var objects, sidecars int
-
-	for _, key := range listObjectKeys(t, tc.Env.S3, tc.Env.Bucket, "") {
-		if repo.IsSignatureSidecar(key) {
-			sidecars++
-
-			continue
-		}
-
-		if strings.HasPrefix(key, "signing-keys/") {
-			continue
-		}
-
+	for _, key := range signed {
 		data, meta, err := readObject(ctx, tc.Env.S3, tc.Env.Bucket, key)
 		test.Mustf(t, err, "read %s", key)
 
@@ -717,15 +712,14 @@ func TestArchiveHybridFromStart(t *testing.T) {
 		test.Equalf(t, meta[repo.MetaSignature], sig.Ref(), "ref of %s", key)
 		test.Mustf(t, sig.Verify(firstKey.Spec), "verify %s", key)
 		test.Mustf(t, sig.CheckContent(data), "check content of %s", key)
-
-		objects++
 	}
 
-	if objects < 3 {
-		t.Fatalf("expected more than %d signed objects in the archive", objects)
+	// The version, its event, the generation with its schemas, and the
+	// events of the generation.
+	if len(signed) < 5 {
+		t.Fatalf("expected more than %d signed objects in the archive",
+			len(signed))
 	}
-
-	test.Equalf(t, objects, sidecars, "one sidecar per signed object")
 }
 
 // failPuts makes an S3 client that refuses to put objects whose key the
