@@ -298,7 +298,10 @@ func (tc *TestContext) MetricsClient(
 }
 
 type testingServerOptions struct {
-	RunArchiver        bool
+	RunArchiver bool
+	// BeforeArchiver runs before the archiver is started, with the
+	// database the archiver will find.
+	BeforeArchiver     func(t *testing.T, db *pgxpool.Pool)
 	RunEventlogBuilder bool
 	SharedSecret       string
 	NoCharcount        bool
@@ -463,6 +466,10 @@ func testingAPIServer(
 	t.Cleanup(sse.Stop)
 
 	if opts.RunArchiver {
+		if opts.BeforeArchiver != nil {
+			opts.BeforeArchiver(t, dbpool)
+		}
+
 		archiver, err := repository.NewArchiver(repository.ArchiverOptions{
 			Logger:             logger,
 			S3:                 env.S3,
