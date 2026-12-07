@@ -50,6 +50,9 @@ type BackendConfig struct {
 
 	// TolerateEventlogGaps to deal with old inconsistent data.
 	TolerateEventlogGaps bool
+	// HybridArchiveSignatures starts the cutover to hybrid archive
+	// signing keys.
+	HybridArchiveSignatures bool
 }
 
 func BackendConfigFromContext(c *cli.Command) (BackendConfig, error) {
@@ -77,6 +80,8 @@ func BackendConfigFromContext(c *cli.Command) (BackendConfig, error) {
 			AccessKeySecret: c.String("s3-key-secret"),
 		},
 		TolerateEventlogGaps: c.Bool("tolerate-eventlog-gaps"),
+
+		HybridArchiveSignatures: c.Bool("hybrid-archive-signatures"),
 	}
 
 	return cfg, nil

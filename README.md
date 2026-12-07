@@ -214,6 +214,7 @@ holds the lock and does the work.
 
 | Flag | Env | Default | What it does |
 |---|---|---|---|
+| `--hybrid-archive-signatures` | `HYBRID_ARCHIVE_SIGNATURES` | `false` | Starts the one-way cutover to hybrid ECDSA P-384 + ML-DSA-87 archive signatures. **Only when every replica runs a release that has this flag.** See [signing keys](docs/architecture.md#signing-keys). |
 | `--no-archiver` | `NO_ARCHIVER` | `false` | Stops archiving, delete finalisation, restore, purge and signing key rotation. Deletes will hang half-finished, so this is a local-development flag — it is also the way to run without S3, since an archiver that cannot reach the archive bucket exits the process. |
 | `--no-eventlog-builder` | `NO_EVENTLOG_BUILDER` | `false` | Stops turning outbox rows into eventlog entries. Everything downstream stops with it while writes keep succeeding. Aliased `--no-replicator`. |
 | `--no-eventsink` | `NO_EVENTSINK` | `false` | Disables the event sink forwarder. The usual local setting. |
@@ -397,6 +398,21 @@ curl http://localhost:1080/signing-keys
 }
 ```
 
+A hybrid key is an `AKP` JWK instead, and the set holds both kinds from the
+cutover on:
+
+```json
+{
+  "alg": "ML-DSA-87-ES384",
+  "kid": "1b",
+  "kty": "AKP",
+  "pub": "...",
+  "iat": 1796630400,
+  "nbf": 1796803200,
+  "exp": 1812355200
+}
+```
+
 The same keys are written to `signing-keys/{kid}.json` in the archive bucket as
 individual JWKs. **Store your own copy if you intend to verify the archive
 independently** — an attacker who can modify the archive can modify the keys
@@ -541,14 +557,23 @@ the mechanics — key rotation, the chain layout, batch compaction, and the
 delete, restore and purge lifecycles — are in
 [docs/architecture.md](docs/architecture.md#4-archiving).
 
-Signatures are ASN.1 signatures over the SHA-256 hash of the marshalled archive
-object, formatted:
+There are two kinds of signature, and which one an object has follows the
+type of the signing key that was current when it was archived:
 
 ```
-v1.[key ID].[sha256 hash as raw URL base64].[signature as raw URL base64]
+v1.[key ID].[SHA-256 digest].[signature]                    classical, EC P-384 key
+v1.ML-DSA-87-ES384.[key ID].[SHA-384 digest].[signature]    hybrid, ML-DSA-87-ES384 key
 ```
 
-and set as the `X-Amz-Meta-Elephant-Signature` metadata header on the object.
+Digest and signature are raw URL base64. The digest is of the marshalled archive
+object. A classical signature is an ASN.1 ECDSA signature over the digest, and
+the whole string is the `X-Amz-Meta-Elephant-Signature` metadata header on the
+object. A hybrid signature is a composite ML-DSA-87 and ECDSA P-384 signature
+over the first four segments of the string, the *ref*. It is too large for the
+metadata, so the header holds the ref and the whole string is in a sidecar
+object at `[object key].[digest].sig`. Verifying one is covered in
+[docs/ops.md](docs/ops.md#common-operations), and the formats in
+[docs/architecture.md](docs/architecture.md#signature-formats).
 
 **Signing happens at archive time rather than write time because `jsonb` is not
 guaranteed to be byte-stable**, so a signature taken over a database row could

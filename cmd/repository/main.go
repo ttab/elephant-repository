@@ -162,6 +162,13 @@ to the bouncer pool.`,
 				Sources: cli.EnvVars("TOLERATE_EVENTLOG_GAPS"),
 			},
 			&cli.BoolFlag{
+				Name: "hybrid-archive-signatures",
+				Usage: "Start signing the archive with hybrid ECDSA P-384 + " +
+					"ML-DSA-87 keys; only when every replica runs a " +
+					"release that can sign with them",
+				Sources: cli.EnvVars("HYBRID_ARCHIVE_SIGNATURES"),
+			},
+			&cli.BoolFlag{
 				Name:    "no-archiver",
 				Usage:   "Disable the archiver",
 				Sources: cli.EnvVars("NO_ARCHIVER"),
@@ -812,6 +819,7 @@ func startArchiver(
 		DB:                 dbpool,
 		Store:              store,
 		TolerateGaps:       conf.TolerateEventlogGaps,
+		HybridSignatures:   conf.HybridArchiveSignatures,
 		TypeConfigurations: typeConf,
 	})
 	if err != nil {

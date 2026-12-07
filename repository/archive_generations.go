@@ -172,13 +172,20 @@ func (a *Archiver) archiveGenerationEvent(
 		}
 	}
 
+	// The archived event names the signature of its parent by ref.
+	parentRef, err := SignatureRef(state.LastSignature)
+	if err != nil {
+		return state, fmt.Errorf(
+			"signature of generation event %d: %w", state.Position, err)
+	}
+
 	// Archive the event itself with signature chain.
 	archiveEvent := ArchivedGenerationEvent{
 		ID:              event.ID,
 		GenerationID:    event.GenerationID,
 		Event:           event.Event,
 		Timestamp:       event.Timestamp.Time,
-		ParentSignature: state.LastSignature,
+		ParentSignature: parentRef,
 		Archived:        now,
 	}
 
@@ -272,7 +279,7 @@ func (a *Archiver) archiveGenerationObjects(
 		schemaRefs = append(schemaRefs, ArchivedSchemaRef{
 			Name:      s.Name,
 			Version:   s.Version,
-			Signature: ref.Signature,
+			Signature: ref.Ref,
 		})
 	}
 
@@ -301,7 +308,7 @@ func (a *Archiver) archiveGenerationObjects(
 			Name:      ex.Name,
 			Version:   ex.Version,
 			DocType:   ex.DocType,
-			Signature: ref.Signature,
+			Signature: ref.Ref,
 		})
 	}
 

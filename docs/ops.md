@@ -181,6 +181,7 @@ builder**, though, which is why the builder is the first thing to check when
     S3 archive bucket
        ├─ events/<id>.json                      signed, chained to parent
        ├─ documents/<uuid>/versions|statuses/…  signed
+       ├─ <any signed object>.<digest>.sig      its signature, when hybrid
        ├─ events_1k/…zip     [job lock: eventlog-batch-archiver]
        ├─ events_10k/…zip    [same]
        ├─ generations/…      [job lock: generation-archiver]
@@ -369,6 +370,11 @@ unverifiable. **Do not reach for `--tolerate-eventlog-gaps` to make an alert go
 away** — it permanently accepts an unverifiable hole in the archive, and exists
 for repositories that already have pre-existing holes. Work out why an ID is
 missing first.
+
+A third cause exists only around the cutover to hybrid signatures: a replica on
+the release before the one that signs them fails every object with
+`the current signing key … is a hybrid key, which this release cannot sign
+with`. Upgrade that replica; the key cannot be taken back.
 
 Remember the escalation, and its shape. After about five minutes of retries the
 archiver's task group fails and the process exits, taking that instance's API
@@ -606,11 +612,39 @@ activate or re-activate a generation to publish the notification, or restart
 the instance.
 
 **Verify an archived event's signature chain.** Fetch the public keys from
-`GET /signing-keys`, then the object from
-`events/<20-digit id>.json` in the archive bucket; the signature is the
-`X-Amz-Meta-Elephant-Signature` header, formatted
-`v1.<key id>.<sha256, raw URL base64>.<signature, raw URL base64>`, and each
-object carries its parent's signature in `parent_signature`.
+`GET /signing-keys`, then the object from `events/<20-digit id>.json` in the
+archive bucket. What the `X-Amz-Meta-Elephant-Signature` header holds depends on
+the key that signed the object:
+
+* Four segments, `v1.<key id>.<sha256>.<signature>`, is a classical signature,
+  whole. Verify the ECDSA signature over the digest with the EC key.
+* Four segments with `ML-DSA-87-ES384` second,
+  `v1.ML-DSA-87-ES384.<key id>.<sha384>`, is the *ref* of a hybrid signature.
+  The signature itself is the body of the sidecar object
+  `events/<20-digit id>.json.<sha384>.sig`: the ref, a dot, and the signature.
+  Check that it starts with the ref from the header, and verify the composite
+  signature over the ref with the `AKP` key. **A missing sidecar means the
+  object is unverified, not that it is fine.**
+
+Either way, check the digest against the object body, and the key's validity
+window against the object's `archived` time. Each object names its parent in
+`parent_signature`, by ref: the parent's whole signature if it is classical, its
+first four segments if it is hybrid. `github.com/ttab/hybridsig/sigchain` does
+the parsing and both verifications, and
+[signature formats](architecture.md#signature-formats) has the details.
+
+**Start signing the archive with hybrid keys.** This is a one-way cutover, so
+check first, then set `--hybrid-archive-signatures` on every replica:
+
+1. Every replica runs a release that has the flag. A replica on the release
+   before can verify hybrid signatures but not make them, and its archiving
+   stops when a hybrid key becomes current.
+2. Everything else that verifies the archive knows the hybrid format.
+3. After the restart, `GET /signing-keys` lists a new `AKP` key whose `nbf` is
+   two days out. Objects keep getting classical signatures until then.
+4. From `nbf` on, new objects have a ref in their metadata and a `.sig` object
+   beside them. `elephant_archiver_event_archiver_position` has to keep
+   advancing through the handover; if it stops, a replica is refusing to sign.
 
 **Take profiles.** `go tool pprof http://<instance>:1081/debug/pprof/profile`
 for CPU, `.../heap` for memory, `.../goroutine?debug=2` for a stuck worker.
@@ -661,8 +695,9 @@ that file contains references, never values.
 **Key systems.** Two independent key sets, both generated and stored by the
 service in Postgres:
 
-* *Archive signing keys* — ECDSA P-384, 180-day validity, rotated
-  automatically with a 7-day advance generation and a 2-day heads-up. Public
+* *Archive signing keys* — ECDSA P-384, or hybrid ML-DSA-87 + ECDSA P-384
+  once `--hybrid-archive-signatures` has been turned on. 180-day validity,
+  rotated automatically with a 7-day advance generation and a 2-day heads-up. Public
   halves are served at `/signing-keys` and copied into the archive bucket.
   **Anyone verifying the archive independently must keep their own copy of the
   public keys**; keys stored beside the data they sign prove nothing against an
