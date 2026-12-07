@@ -29,7 +29,7 @@ Changes:
   signed that way yet: this is the release that has to be on every replica
   before one that does. Existing signatures and stored keys are read as
   before. See
-  [signature formats](docs/architecture.md#signature-formats). (ELE-1870)
+  [signature formats](docs/architecture.md#signature-formats). (#660)
 
 ## [v1.12.1] - 2026-11-30
 
