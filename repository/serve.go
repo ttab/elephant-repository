@@ -165,7 +165,9 @@ func RegisterSigningKeys(
 }
 
 // MarshalPublicSigningKey marshals a SigningKey into a public JWK JSON
-// representation with iat/nbf/exp timestamps.
+// representation with iat/nbf/exp timestamps. An EC P-384 key gives an EC JWK,
+// and a hybrid ML-DSA-87-ES384 key an AKP JWK (RFC 9964) with the composite
+// public key in "pub". The members are in alphabetical order.
 func MarshalPublicSigningKey(sk SigningKey) (json.RawMessage, error) {
 	pub, err := sk.Spec.PublicOnly()
 	if err != nil {

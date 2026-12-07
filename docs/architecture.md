@@ -300,6 +300,44 @@ which means verifying live database contents is necessarily indirect**: verify
 the archive object, then check the row is *logically* equivalent to it, not
 byte-equal.
 
+#### Signature formats
+
+The signature strings, their parsing and their verification come from
+`github.com/ttab/hybridsig/sigchain`, which elephant-distribution shares. There
+are two kinds, and the archive reader verifies both:
+
+* **Classical**, `v1.<kid>.<digest>.<signature>`: an ECDSA P-384 signature over
+  the SHA-256 digest of the object as stored. The whole string is the object's
+  `elephant-signature` metadata. Every object in the archive today has one.
+* **Hybrid**, `v1.ML-DSA-87-ES384.<kid>.<digest>.<signature>`: a composite
+  ML-DSA-87 and ECDSA P-384 signature, which only verifies if both halves do.
+  The digest is SHA-384, and the signature is over the first four segments,
+  the *ref*, so it covers the version, suite and key ID as well as the digest.
+
+A hybrid signature is about 6.4 kB and S3 allows 2 kB of object metadata, so
+for a hybrid-signed object the metadata holds the ref and the whole string is
+the body of a **sidecar object** at `<object key>.<digest>.sig`. The digest in
+the key ties a sidecar to one exact content. On read the sidecar is fetched,
+must hold a hybrid signature whose ref equals the metadata, and is then
+verified like any other signature. **A missing or mismatched sidecar is a
+verification failure, never a reason to skip the check.**
+
+A field that names another signature, `parent_signature` and
+`object_signature`, holds its ref. For a classical signature the ref is the
+whole string, so nothing changes for the objects that exist; for a hybrid one
+it leaves the signature segment out, since the link is the digest. The reader
+compares a parent field with the ref of the parent's signature.
+
+The key a signature names has to be of the matching type: an EC P-384 key for a
+classical signature, an `ML-DSA-87-ES384` key for a hybrid one. A mismatch is an
+error, not a fallback.
+
+**This release verifies hybrid signatures but does not make them.**
+`storeArchiveObject` refuses to sign with a hybrid key, because it cannot write
+the sidecar. Sidecars share the prefix of their objects, so the delete and purge
+listings move and remove them along with the objects, and
+`ReadGenerationEvents`, which parses what it lists, skips them.
+
 #### Signing keys
 
 `ensureSigningKeys` runs at archiver startup and then at most once every 24

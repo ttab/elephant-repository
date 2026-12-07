@@ -1,196 +1,70 @@
 package repository
 
 import (
-	"crypto/ecdsa"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/rakutentech/jwk-go/jwk"
+	"github.com/ttab/hybridsig/sigchain"
 )
 
-type SigningKey struct {
-	Spec *jwk.KeySpec `json:"spec"`
+// MetaSignature is the name of the S3 object metadata value that carries the
+// signature of an archive object: the whole signature string for a classical
+// signature, the ref for a hybrid one.
+const MetaSignature = "elephant-signature"
 
-	// Key timestamps
-	IssuedAt  time.Time `json:"iat"`
-	NotBefore time.Time `json:"nbf"`
-	NotAfter  time.Time `json:"naf"`
-}
+// SigningKey is an archive signing key with a validity window. The JSON
+// representation is the spec stored in the signing_keys table.
+type SigningKey = sigchain.SigningKey
 
-func (k *SigningKey) UsableAt(t time.Time) bool {
-	return t.After(k.NotBefore) && t.Before(k.NotAfter)
-}
+// SigningKeySet is a concurrency-safe collection of signing keys.
+type SigningKeySet = sigchain.SigningKeySet
 
-type SigningKeySet struct {
-	m    sync.RWMutex
-	Keys []SigningKey `json:"keys"`
-}
-
-func (s *SigningKeySet) Replace(keys []SigningKey) {
-	s.m.Lock()
-	defer s.m.Unlock()
-
-	s.Keys = keys
-}
-
-func (s *SigningKeySet) LatestKey() *SigningKey {
-	s.m.RLock()
-	defer s.m.RUnlock()
-
-	var l *SigningKey
-
-	for i := range s.Keys {
-		if l == nil {
-			l = &s.Keys[i]
-
-			continue
-		}
-
-		if s.Keys[i].IssuedAt.After(l.IssuedAt) {
-			l = &s.Keys[i]
-		}
+// SignatureRef returns what a field that names another signature holds: the
+// string itself for a classical signature, and the string without its
+// signature segment for a hybrid one. A ref is accepted and returned as it
+// is. The empty string, which is what the first object in a chain has for a
+// parent, is returned as it is.
+func SignatureRef(signature string) (string, error) {
+	if signature == "" {
+		return "", nil
 	}
 
-	return l
-}
-
-func (s *SigningKeySet) CurrentKey(t time.Time) *SigningKey {
-	s.m.RLock()
-	defer s.m.RUnlock()
-
-	var c *SigningKey
-
-	for i := range s.Keys {
-		valid := s.Keys[i].UsableAt(t)
-
-		if c == nil {
-			if valid {
-				c = &s.Keys[i]
-			}
-
-			continue
-		}
-
-		if valid && s.Keys[i].IssuedAt.After(c.IssuedAt) {
-			c = &s.Keys[i]
-		}
-	}
-
-	return c
-}
-
-func (s *SigningKeySet) GetKeyByID(kid string) *SigningKey {
-	s.m.RLock()
-	defer s.m.RUnlock()
-
-	for i := range s.Keys {
-		if s.Keys[i].Spec.KeyID == kid {
-			return &s.Keys[i]
-		}
-	}
-
-	return nil
-}
-
-type ArchiveSignature struct {
-	KeyID     string
-	Hash      [sha256.Size]byte
-	Signature []byte
-}
-
-func NewArchiveSignature(
-	key *SigningKey, hash [sha256.Size]byte,
-) (*ArchiveSignature, error) {
-	private, ok := key.Spec.Key.(*ecdsa.PrivateKey)
-	if !ok {
-		return nil, errors.New("key is not a private ECDSA key")
-	}
-
-	sig, err := ecdsa.SignASN1(rand.Reader, private, hash[:])
+	ref, err := sigchain.Ref(signature)
 	if err != nil {
-		return nil, fmt.Errorf("failed to sign hash: %w", err)
+		return "", fmt.Errorf("invalid signature: %w", err)
 	}
 
-	return &ArchiveSignature{
-		KeyID:     key.Spec.KeyID,
-		Hash:      hash,
-		Signature: sig,
-	}, nil
+	return ref, nil
 }
 
-func (as *ArchiveSignature) String() string {
-	hash := base64.RawURLEncoding.EncodeToString(as.Hash[:])
-	sig := base64.RawURLEncoding.EncodeToString(as.Signature)
+// signatureSidecarSuffix ends the key of every signature sidecar.
+const signatureSidecarSuffix = ".sig"
 
-	return fmt.Sprintf("v1.%s.%s.%s", as.KeyID, hash, sig)
-}
-
-func (as *ArchiveSignature) Verify(key *SigningKey) error {
-	if key.Spec.KeyID != as.KeyID {
-		return fmt.Errorf("key ID mismatch")
-	}
-
-	var pub *ecdsa.PublicKey
-
-	switch k := key.Spec.Key.(type) {
-	case *ecdsa.PrivateKey:
-		pub = &k.PublicKey
-	case *ecdsa.PublicKey:
-		pub = k
-	default:
-		return errors.New("not a valid key type")
-	}
-
-	ok := ecdsa.VerifyASN1(pub, as.Hash[:], as.Signature)
-	if !ok {
-		return errors.New("invalid signature")
-	}
-
-	return nil
-}
-
-func ParseArchiveSignature(sg string) (*ArchiveSignature, error) {
-	segs := strings.Split(sg, ".")
-
-	if len(segs) != 4 {
-		return nil, errors.New(
-			"a signature must have 4 parts separated by '.'")
-	}
-
-	if segs[0] != "v1" {
-		return nil, fmt.Errorf("unknown signature version %q", segs[0])
-	}
-
-	if len(segs[1]) == 0 {
-		return nil, errors.New("missing key ID")
-	}
-
-	hash, err := base64.RawURLEncoding.DecodeString(segs[2])
+// SignatureSidecarKey returns the key of the sidecar object that holds the
+// full signature string of the archive object at key, given the ref of that
+// signature. Only objects with a hybrid signature have a sidecar: a hybrid
+// signature doesn't fit in the S3 object metadata, so the metadata holds the
+// ref and the sidecar the whole string. The key is
+// "<object key>.<digest>.sig", and the digest in it ties the sidecar to one
+// exact content of the object, also when the object is overwritten.
+func SignatureSidecarKey(key string, hybridRef string) (string, error) {
+	sig, err := sigchain.Ref(hybridRef)
 	if err != nil {
-		return nil, fmt.Errorf("invalid hash data: %w", err)
+		return "", fmt.Errorf("invalid signature ref: %w", err)
 	}
 
-	if len(hash) != sha256.Size {
-		return nil, fmt.Errorf("invalid hash length %d, must be %d",
-			len(hash), sha256.Size)
+	segs := strings.Split(sig, ".")
+	if len(segs) != 4 || segs[1] != sigchain.SuiteMLDSA87ES384 {
+		return "", errors.New("a classical signature has no sidecar")
 	}
 
-	signature, err := base64.RawURLEncoding.DecodeString(segs[3])
-	if err != nil {
-		return nil, fmt.Errorf("invalid signature data: %w", err)
-	}
+	return key + "." + segs[3] + signatureSidecarSuffix, nil
+}
 
-	sig := ArchiveSignature{
-		KeyID:     segs[1],
-		Hash:      [sha256.Size]byte(hash),
-		Signature: signature,
-	}
-
-	return &sig, nil
+// IsSignatureSidecar reports whether an archive object key is the key of a
+// signature sidecar rather than of an archive object. Code that lists a
+// prefix and parses what it finds must skip these.
+func IsSignatureSidecar(key string) bool {
+	return strings.HasSuffix(key, signatureSidecarSuffix)
 }

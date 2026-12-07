@@ -21,12 +21,12 @@ require (
 	github.com/microcosm-cc/bluemonday v1.0.27
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/rakutentech/jwk-go v1.2.0
 	github.com/tmaxmax/go-sse v0.12.0
 	github.com/ttab/darknut v0.1.3
 	github.com/ttab/eleconf v1.2.0
 	github.com/ttab/elephant-api v0.31.0
 	github.com/ttab/elephantine v0.32.0
+	github.com/ttab/hybridsig v0.1.0
 	github.com/ttab/langos v0.1.1
 	github.com/ttab/mage v0.17.0
 	github.com/ttab/newsdoc v1.1.0
@@ -136,6 +136,7 @@ require (
 	github.com/moby/sys/user v0.5.0 // indirect
 	github.com/moby/term v0.5.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+	github.com/onsi/gomega v1.36.2 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/opencontainers/runc v1.3.6 // indirect

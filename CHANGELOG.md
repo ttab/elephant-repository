@@ -23,6 +23,13 @@ Changes:
   unreadable included document went out with full meta and document, and its
   status, workflow and ACL events went out too, as did those of a document the
   subscriber had lost access to.
+- The archive reader verifies hybrid ECDSA P-384 + ML-DSA-87 signatures as
+  well as the existing ones, and `GET /signing-keys` and
+  `signing-keys/<kid>.json` can carry the `AKP` keys behind them. Nothing is
+  signed that way yet: this is the release that has to be on every replica
+  before one that does. Existing signatures and stored keys are read as
+  before. See
+  [signature formats](docs/architecture.md#signature-formats). (ELE-1870)
 
 ## [v1.12.1] - 2026-11-30
 

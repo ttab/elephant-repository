@@ -1,9 +1,7 @@
 package repository
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +9,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/ttab/elephantine"
+	"github.com/ttab/hybridsig/sigchain"
 )
 
 type ArchiveReaderOptions struct {
@@ -37,14 +37,14 @@ type ArchiveReader struct {
 func (a *ArchiveReader) ReadDeleteManifest(
 	ctx context.Context,
 	key string,
-) (_ *DeleteManifest, _ string, outErr error) {
+) (*DeleteManifest, string, error) {
 	var obj DeleteManifest
 
 	sigStr, err := a.fetchAndVerify(
 		ctx, key, nil, &obj,
 	)
 	if err != nil {
-		return
+		return nil, "", err
 	}
 
 	return &obj, sigStr, nil
@@ -116,10 +116,11 @@ type RawEvent struct {
 
 // ReadEventRaw reads the raw bytes and signature of an archived event from S3
 // without unmarshaling or verifying. This is used by the batch archiver to
-// preserve byte-stability.
+// preserve byte-stability. The signature is the full signature string, so for
+// an event with a hybrid signature it is read from the signature sidecar.
 func (a *ArchiveReader) ReadEventRaw(
 	ctx context.Context, id int64,
-) (*RawEvent, error) {
+) (_ *RawEvent, outErr error) {
 	key := fmt.Sprintf("events/%020d.json", id)
 
 	res, err := a.s3.GetObject(ctx, &s3.GetObjectInput{
@@ -131,16 +132,29 @@ func (a *ArchiveReader) ReadEventRaw(
 			"get archive object from S3: %w", err)
 	}
 
-	defer res.Body.Close()
+	defer elephantine.Close("S3 response body", res.Body, &outErr)
 
 	data, err := io.ReadAll(res.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read S3 response body: %w", err)
 	}
 
+	sigStr := res.Metadata[MetaSignature]
+
+	// A classical signature is passed on as it is, like it always has
+	// been. A hybrid ref is replaced with the signature it refers to.
+	if isHybridRef(sigStr) {
+		_, full, err := a.readSidecar(ctx, key, sigStr)
+		if err != nil {
+			return nil, err
+		}
+
+		sigStr = full
+	}
+
 	return &RawEvent{
 		Data:      data,
-		Signature: res.Metadata["elephant-signature"],
+		Signature: sigStr,
 	}, nil
 }
 
@@ -179,38 +193,152 @@ func (a *ArchiveReader) ReadGenerationEvents(
 ) ([]ArchivedGenerationEvent, error) {
 	prefix := "generations/events/"
 
-	listRes, err := a.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	// The signature sidecars of the events share the prefix, so a page of
+	// keys can hold fewer events than keys. Page until we have what was
+	// asked for.
+	paginator := s3.NewListObjectsV2Paginator(a.s3, &s3.ListObjectsV2Input{
 		Bucket:     aws.String(a.bucket),
 		Prefix:     aws.String(prefix),
 		StartAfter: aws.String(fmt.Sprintf("%s%020d.json", prefix, afterPos)),
 		MaxKeys:    aws.Int32(limit),
 	})
-	if err != nil {
-		return nil, fmt.Errorf("list generation events: %w", err)
-	}
 
 	var events []ArchivedGenerationEvent
 
-	for _, obj := range listRes.Contents {
-		data, rErr := a.ReadRaw(ctx, *obj.Key)
-		if rErr != nil {
-			return nil, fmt.Errorf("read event %s: %w", *obj.Key, rErr)
+	for paginator.HasMorePages() && len(events) < int(limit) {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list generation events: %w", err)
 		}
 
-		var event ArchivedGenerationEvent
+		for _, obj := range page.Contents {
+			if len(events) >= int(limit) {
+				break
+			}
 
-		rErr = json.Unmarshal(data, &event)
-		if rErr != nil {
-			return nil, fmt.Errorf("unmarshal event %s: %w",
-				*obj.Key, rErr)
+			// The sidecar of the event at afterPos sorts after it,
+			// and so do the sidecars of the events we return.
+			if IsSignatureSidecar(*obj.Key) {
+				continue
+			}
+
+			data, rErr := a.ReadRaw(ctx, *obj.Key)
+			if rErr != nil {
+				return nil, fmt.Errorf("read event %s: %w", *obj.Key, rErr)
+			}
+
+			var event ArchivedGenerationEvent
+
+			rErr = json.Unmarshal(data, &event)
+			if rErr != nil {
+				return nil, fmt.Errorf("unmarshal event %s: %w",
+					*obj.Key, rErr)
+			}
+
+			events = append(events, event)
 		}
-
-		events = append(events, event)
 	}
 
 	return events, nil
 }
 
+// maxSidecarSize bounds what is read from a signature sidecar. A hybrid
+// signature string is about 6.4 kB.
+const maxSidecarSize = 32 * 1024
+
+// isHybridRef reports whether the signature metadata of an object is the ref
+// of a hybrid signature, as opposed to a signature string.
+func isHybridRef(meta string) bool {
+	_, err := sigchain.Parse(meta)
+	if err == nil {
+		return false
+	}
+
+	_, err = sigchain.Ref(meta)
+
+	return err == nil
+}
+
+// readSidecar reads the signature sidecar of the object at key, whose
+// signature metadata is the hybrid ref. The sidecar must hold a hybrid
+// signature with exactly that ref. A sidecar that is missing or that holds
+// anything else is an error: an object that names a hybrid signature can
+// never be accepted without it.
+func (a *ArchiveReader) readSidecar(
+	ctx context.Context, key string, ref string,
+) (_ *sigchain.Signature, _ string, outErr error) {
+	sidecarKey, err := SignatureSidecarKey(key, ref)
+	if err != nil {
+		return nil, "", err
+	}
+
+	res, err := a.s3.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(a.bucket),
+		Key:    aws.String(sidecarKey),
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf(
+			"get signature sidecar from S3: %w", err)
+	}
+
+	defer elephantine.Close("S3 sidecar response body", res.Body, &outErr)
+
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxSidecarSize+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read signature sidecar: %w", err)
+	}
+
+	if len(data) > maxSidecarSize {
+		return nil, "", errors.New("signature sidecar is too large")
+	}
+
+	full := string(data)
+
+	signature, err := sigchain.Parse(full)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid signature sidecar: %w", err)
+	}
+
+	if !signature.IsHybrid() || signature.Ref() != ref {
+		return nil, "", errors.New(
+			"signature sidecar does not match the signature ref of the object")
+	}
+
+	return signature, full, nil
+}
+
+// resolveSignature returns the signature of the object at key, parsed and as
+// the full signature string, given the signature metadata of the object. The
+// metadata holds either a classical signature or the ref of a hybrid one,
+// whose full string is in the sidecar.
+func (a *ArchiveReader) resolveSignature(
+	ctx context.Context, key string, meta string,
+) (*sigchain.Signature, string, error) {
+	signature, err := sigchain.Parse(meta)
+
+	switch {
+	case err == nil && signature.IsHybrid():
+		// The writer never does this, and S3 wouldn't let it.
+		return nil, "", errors.New(
+			"invalid object signature: a hybrid signature must be stored in a sidecar")
+	case err == nil:
+		return signature, meta, nil
+	case !isHybridRef(meta):
+		return nil, "", fmt.Errorf("invalid object signature: %w", err)
+	}
+
+	return a.readSidecar(ctx, key, meta)
+}
+
+// fetchAndVerify reads the archive object at key into obj after verifying
+// it, and returns its full signature string.
+//
+// It verifies, in this order: that the signature was made by a known signing
+// key of the type the signature needs, that the content is what was signed,
+// that the key was valid when the object was archived, and, when
+// parentSignature is given, that the object names it as its parent. An
+// object names its parent by ref, so parentSignature can be either the
+// signature of the parent or its ref.
 func (a *ArchiveReader) fetchAndVerify(
 	ctx context.Context,
 	key string, parentSignature *string, obj ArchivedObject,
@@ -224,19 +352,12 @@ func (a *ArchiveReader) fetchAndVerify(
 			"get archive object from S3: %w", err)
 	}
 
-	defer func() {
-		err := res.Body.Close()
-		if err != nil {
-			outErr = errors.Join(outErr, fmt.Errorf(
-				"close S3 response body: %w", err))
-		}
-	}()
+	defer elephantine.Close("S3 response body", res.Body, &outErr)
 
-	sigStr := res.Metadata["elephant-signature"]
-
-	signature, err := ParseArchiveSignature(sigStr)
+	signature, sigStr, err := a.resolveSignature(
+		ctx, key, res.Metadata[MetaSignature])
 	if err != nil {
-		return "", fmt.Errorf("invalid object signature: %w", err)
+		return "", err
 	}
 
 	signingKey := a.signingKeys.GetKeyByID(signature.KeyID)
@@ -244,22 +365,34 @@ func (a *ArchiveReader) fetchAndVerify(
 		return "", errors.New("unknown signing key")
 	}
 
-	err = signature.Verify(signingKey)
+	err = signature.Verify(signingKey.Spec)
 	if err != nil {
 		return "", fmt.Errorf("verify signature: %w", err)
 	}
 
-	hash := sha256.New()
-	dec := json.NewDecoder(io.TeeReader(res.Body, hash))
+	// The signature is over the object exactly as stored (v1), so the
+	// digest is checked against everything we were given, not against what
+	// the JSON decoder cared to consume.
+	if signature.Version != sigchain.VersionV1 {
+		return "", fmt.Errorf(
+			"unsupported signature version %q for an archive object",
+			signature.Version)
+	}
 
-	err = dec.Decode(&obj)
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return "", fmt.Errorf("read archived object: %w", err)
+	}
+
+	err = signature.CheckContent(body)
+	if err != nil {
+		return "", errors.New("object does not match the signature")
+	}
+
+	err = json.Unmarshal(body, &obj)
 	if err != nil {
 		return "", fmt.Errorf(
 			"unmarshal archived object: %w", err)
-	}
-
-	if !bytes.Equal(hash.Sum(nil), signature.Hash[:]) {
-		return "", errors.New("object does not match the signature")
 	}
 
 	if !signingKey.UsableAt(obj.GetArchivedTime()) {
@@ -267,8 +400,15 @@ func (a *ArchiveReader) fetchAndVerify(
 			"signing key was not valid at the time of archiving")
 	}
 
-	if parentSignature != nil && obj.GetParentSignature() != *parentSignature {
-		return "", errors.New("parent signature mismatch")
+	if parentSignature != nil {
+		parentRef, err := SignatureRef(*parentSignature)
+		if err != nil {
+			return "", fmt.Errorf("parent signature: %w", err)
+		}
+
+		if obj.GetParentSignature() != parentRef {
+			return "", errors.New("parent signature mismatch")
+		}
 	}
 
 	return sigStr, nil

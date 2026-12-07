@@ -1,0 +1,42 @@
+{
+  "comment": "Generated with elephant-repository v1.12.1 (rakutentech/jwk-go v1.2.0, repository.NewArchiveSignature). Do not regenerate: the point is that these bytes were written by the old implementation.",
+  "keys": [
+    {
+      "kid": "1",
+      "spec": "{\"spec\":{\"kid\":\"1\",\"kty\":\"EC\",\"crv\":\"P-384\",\"x\":\"AG8HWi_dN1cyCHtBBdRlhAipzIACKmuLP-IEnzAeZ0OttxcUUngJkWWBg2DnMMOe\",\"y\":\"n7khBqA_3ZMVz8J0DV_34REJxfO-yS9Ak_rJyNdqwtZt5f6OC4b_NkAlkeBQzjq-\",\"d\":\"VKL8cSkXwfasY--UiwKCu4FouZ1hTMeE01k9CE18RP0XirvKFTd4W3FP8F8xOIXa\"},\"iat\":\"2024-01-01T00:00:00Z\",\"nbf\":\"2024-01-01T00:00:00Z\",\"naf\":\"2024-06-29T00:00:00Z\"}",
+      "public_jwk": "{\"crv\":\"P-384\",\"exp\":1719619200,\"iat\":1704067200,\"kid\":\"1\",\"kty\":\"EC\",\"nbf\":1704067200,\"x\":\"AG8HWi_dN1cyCHtBBdRlhAipzIACKmuLP-IEnzAeZ0OttxcUUngJkWWBg2DnMMOe\",\"y\":\"n7khBqA_3ZMVz8J0DV_34REJxfO-yS9Ak_rJyNdqwtZt5f6OC4b_NkAlkeBQzjq-\"}"
+    },
+    {
+      "kid": "2",
+      "spec": "{\"spec\":{\"kid\":\"2\",\"kty\":\"EC\",\"crv\":\"P-384\",\"x\":\"avFD2AknMbhRtXQsHfurqbeZRA3_qkhE-u37P6yWrTL3hU7OydOWK9FcG3Wnupjm\",\"y\":\"oewTGxWrV1Mh7o-Sx9qG9FIPBOTTAPcP8fkH6eJN3Lujhwxa_cQ95Q2fyDQN5zXG\",\"d\":\"AIYClctdHPDyZqLYncAr3i6-ASADfMv5pGYdLfB0mS9nTeMAcnfVzzs0ZpjkCxv9\"},\"iat\":\"2024-06-20T00:00:00Z\",\"nbf\":\"2024-06-22T00:00:00Z\",\"naf\":\"2024-12-19T00:00:00Z\"}",
+      "public_jwk": "{\"crv\":\"P-384\",\"exp\":1734566400,\"iat\":1718841600,\"kid\":\"2\",\"kty\":\"EC\",\"nbf\":1719014400,\"x\":\"avFD2AknMbhRtXQsHfurqbeZRA3_qkhE-u37P6yWrTL3hU7OydOWK9FcG3Wnupjm\",\"y\":\"oewTGxWrV1Mh7o-Sx9qG9FIPBOTTAPcP8fkH6eJN3Lujhwxa_cQ95Q2fyDQN5zXG\"}"
+    },
+    {
+      "kid": "3",
+      "spec": "{\"spec\":{\"kid\":\"3\",\"kty\":\"EC\",\"crv\":\"P-384\",\"x\":\"CRIoTw9EjGrsigLOPBZfr17Cdwxiir_Bt9ktioxI44Li7dBsz-XxvbjX0A5unfSS\",\"y\":\"ADerEocMR93BrV5YivGmWbRK0gP007hyeh6_5wzrmVzU4oCjY8BCQuJMnH6bB0Ns\",\"d\":\"3HTuBvkPUtKriNUBtUbcan_czE6t8banhggSa4PZoaVVWVeXEk842IcSCtHMpgGw\"},\"iat\":\"2025-01-01T00:00:00Z\",\"nbf\":\"2025-01-01T00:00:00Z\",\"naf\":\"2100-01-01T00:00:00Z\"}",
+      "public_jwk": "{\"crv\":\"P-384\",\"exp\":4102444800,\"iat\":1735689600,\"kid\":\"3\",\"kty\":\"EC\",\"nbf\":1735689600,\"x\":\"CRIoTw9EjGrsigLOPBZfr17Cdwxiir_Bt9ktioxI44Li7dBsz-XxvbjX0A5unfSS\",\"y\":\"ADerEocMR93BrV5YivGmWbRK0gP007hyeh6_5wzrmVzU4oCjY8BCQuJMnH6bB0Ns\"}"
+    },
+    {
+      "kid": "z",
+      "spec": "{\"spec\":{\"kid\":\"z\",\"kty\":\"EC\",\"crv\":\"P-384\",\"x\":\"yU_e_vCUQgXon68szEGeCL2tvF_jSwk5w8-IjKOah796wACrXCifKq9GoVyNI93j\",\"y\":\"yQPUBcUP5vE_08-HbL7lkxOQ1lGgia_NVeQ2PW09AO5UBjF802BncA-yyS5Z0oB7\",\"d\":\"W2GCdY5NYEJuueBKW5fkRmcQoG3_mAHf_gRsBujL2_craMKDyRCOvuJ5rm3UpDJW\"},\"iat\":\"2022-11-27T00:00:00Z\",\"nbf\":\"2022-11-27T00:00:00Z\",\"naf\":\"0001-01-01T00:00:00Z\"}",
+      "public_jwk": "{\"crv\":\"P-384\",\"exp\":0,\"iat\":1669507200,\"kid\":\"z\",\"kty\":\"EC\",\"nbf\":1669507200,\"x\":\"yU_e_vCUQgXon68szEGeCL2tvF_jSwk5w8-IjKOah796wACrXCifKq9GoVyNI93j\",\"y\":\"yQPUBcUP5vE_08-HbL7lkxOQ1lGgia_NVeQ2PW09AO5UBjF802BncA-yyS5Z0oB7\"}"
+    }
+  ],
+  "objects": [
+    {
+      "key": "documents/8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11/versions/1.json",
+      "body": "{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"uri\":\"article://test/legacy\",\"type\":\"core/article\",\"language\":\"sv-se\",\"version\":1,\"created\":\"2024-01-10T23:59:00Z\",\"creator_uri\":\"core://user/legacy\",\"document_data\":{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"type\":\"core/article\",\"uri\":\"article://test/legacy\",\"title\":\"Legacy\",\"language\":\"sv-se\"},\"archived\":\"2024-01-11T00:00:00Z\",\"attached\":null,\"detached\":null,\"event_id\":1}",
+      "signature": "v1.1.1WB2Q_NrZxCEo6N_NgO3iXaA55OtwcHogNSx30-MsHg.MGYCMQDWL9K2gQa7W4ffLk1nc0J4IqOEoYJzU296R92saBVa0u16XNvg3dzCR8Zk0qn9oxcCMQC-pUFg4j95f6QQHbBLHuvtzC4xqvnTiS09irGvVLpwFuduTcXn0E6LXjWuSOSvGCY"
+    },
+    {
+      "key": "documents/8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11/versions/2.json",
+      "body": "{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"uri\":\"article://test/legacy\",\"type\":\"core/article\",\"language\":\"sv-se\",\"version\":2,\"created\":\"2024-06-29T23:59:00Z\",\"creator_uri\":\"core://user/legacy\",\"document_data\":{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"type\":\"core/article\",\"uri\":\"article://test/legacy\",\"title\":\"Legacy\",\"language\":\"sv-se\"},\"parent_signature\":\"v1.1.1WB2Q_NrZxCEo6N_NgO3iXaA55OtwcHogNSx30-MsHg.MGYCMQDWL9K2gQa7W4ffLk1nc0J4IqOEoYJzU296R92saBVa0u16XNvg3dzCR8Zk0qn9oxcCMQC-pUFg4j95f6QQHbBLHuvtzC4xqvnTiS09irGvVLpwFuduTcXn0E6LXjWuSOSvGCY\",\"archived\":\"2024-06-30T00:00:00Z\",\"attached\":null,\"detached\":null,\"event_id\":2}",
+      "signature": "v1.2.Q5PRN_nk5Tj83Xp88MyQ273BbgIg5JNDlz05j4xrvow.MGQCMDs7mgA5U8j1JfqKTkq3odExAd1NfQZIV0WU_ealTqyZ_aBl-BNfL0ZyB8BXwgHbdgIwe8_p4DL_jZcMKLsGnR6bQMRgHysqexG5y0YePaetr2GREDxyDQw9cEWwqkRl31Yq"
+    },
+    {
+      "key": "documents/8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11/versions/3.json",
+      "body": "{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"uri\":\"article://test/legacy\",\"type\":\"core/article\",\"language\":\"sv-se\",\"version\":3,\"created\":\"2025-01-10T23:59:00Z\",\"creator_uri\":\"core://user/legacy\",\"document_data\":{\"uuid\":\"8b1d0d6c-6d3f-4a6a-9a57-1f0a4a2f6f11\",\"type\":\"core/article\",\"uri\":\"article://test/legacy\",\"title\":\"Legacy\",\"language\":\"sv-se\"},\"parent_signature\":\"v1.2.Q5PRN_nk5Tj83Xp88MyQ273BbgIg5JNDlz05j4xrvow.MGQCMDs7mgA5U8j1JfqKTkq3odExAd1NfQZIV0WU_ealTqyZ_aBl-BNfL0ZyB8BXwgHbdgIwe8_p4DL_jZcMKLsGnR6bQMRgHysqexG5y0YePaetr2GREDxyDQw9cEWwqkRl31Yq\",\"archived\":\"2025-01-11T00:00:00Z\",\"attached\":null,\"detached\":null,\"event_id\":3}",
+      "signature": "v1.3.1TQIrvC7XCEMa0OrZEAFnc9H-HvW1D09bYy3Gk8LQ4M.MGUCMCXzr8QlhlAc2nTNHHFS8wRBrHxougUitMRqFJ2s4XYfqmiGjDhfCd5NZv-tcupO_gIxAJioKimKR0AOS0Lt0U8SAXRKpKbSlyebeOBuOSFibVqUVSOMHdUP50LtreQcAoDbLA"
+    }
+  ]
+}

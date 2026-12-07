@@ -3,9 +3,6 @@ package repository
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -26,11 +23,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/rakutentech/jwk-go/jwk"
 	"github.com/ttab/elephant-repository/postgres"
 	"github.com/ttab/elephantine"
 	"github.com/ttab/elephantine/pg"
 	"github.com/ttab/elephantine/pg/joblock"
+	"github.com/ttab/hybridsig/sigchain"
 	"github.com/ttab/newsdoc"
 	"golang.org/x/sync/errgroup"
 )
@@ -789,13 +786,27 @@ func (a *Archiver) storeArchiveObject(
 
 	checksum := sha256.Sum256(objectBody)
 
+	// This is the guard behind the invariant that no object is written to
+	// the archive without a signature made with a key that was valid at
+	// the object's archived time.
 	signingKey := a.signingKeys.CurrentKey(v.GetArchivedTime())
 	if signingKey == nil {
-		return nil, fmt.Errorf(
-			"no signing keys have been configured: %w", err)
+		return nil, errors.New(
+			"no signing key is valid at the archived time of the object")
 	}
 
-	signature, err := NewArchiveSignature(signingKey, checksum)
+	// A hybrid signature doesn't fit in the object metadata and has to be
+	// written as a sidecar object, which this release reads but doesn't
+	// write. Refuse rather than store an object without its signature.
+	if signingKey.Spec.IsHybrid() {
+		return nil, fmt.Errorf(
+			"the current signing key %q is a hybrid key, "+
+				"which this release cannot sign with",
+			signingKey.Spec.KeyID)
+	}
+
+	signature, err := sigchain.Sign(
+		signingKey.Spec, sigchain.VersionV1, objectBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign archive data: %w", err)
 	}
@@ -811,7 +822,7 @@ func (a *Archiver) storeArchiveObject(
 		ContentType:   aws.String("application/json"),
 		ContentLength: aws.Int64(int64(len(objectBody))),
 		Metadata: map[string]string{
-			"elephant-signature": signature.String(),
+			MetaSignature: signature.String(),
 		},
 	})
 	if err != nil {
@@ -1160,7 +1171,13 @@ func (a *Archiver) restoreDocumentVersion(
 		return nil, "", fmt.Errorf("read event information for version: %w", err)
 	}
 
-	if evt.ObjectSignature != sig {
+	// The event names the signature of the version by its ref.
+	sigRef, err := SignatureRef(sig)
+	if err != nil {
+		return nil, "", fmt.Errorf("document version signature: %w", err)
+	}
+
+	if evt.ObjectSignature != sigRef {
 		return nil, "", fmt.Errorf(
 			"document signature didn't match the stored event")
 	}
@@ -1751,7 +1768,8 @@ func (a *Archiver) ensureSigningKeys(ctx context.Context) (outErr error) {
 	}
 
 	if latestKey == nil || time.Until(latestKey.NotAfter) < generateNewMargin {
-		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		keySpec, err := sigchain.GenerateKeySpec(
+			strconv.FormatInt(keyID+1, 36))
 		if err != nil {
 			return fmt.Errorf("failed to generate key: %w", err)
 		}
@@ -1764,9 +1782,7 @@ func (a *Archiver) ensureSigningKeys(ctx context.Context) (outErr error) {
 		}
 
 		signingKey := SigningKey{
-			Spec: jwk.NewSpecWithID(
-				strconv.FormatInt(keyID+1, 36), key,
-			),
+			Spec:      keySpec,
 			IssuedAt:  time.Now(),
 			NotBefore: notBefore,
 			NotAfter:  notBefore.Add(validFor),
