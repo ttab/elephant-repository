@@ -175,12 +175,32 @@ The immutable, cryptographically signed store of every event, document version, 
 _Avoid_: backup, cold storage, snapshot store
 
 **Signature chain**:
-The chain of ECDSA signatures linking archived items into a tamper-evident merkle tree, so any later alteration is detectable.
+The chain of signatures linking archived items into a tamper-evident merkle tree, so any later alteration is detectable. Each item names its parent's signature by its signature ref.
 _Avoid_: hash chain, audit chain
 
 **Signing key**:
-The ECDSA key pair the archive signs with. One key is current at a time, it is valid for a fixed window, and the public halves are published so the chain can be verified without the repository's cooperation.
+The key pair the archive signs with: an ECDSA P-384 key, or a hybrid key. One key is current at a time, it is valid for a fixed window, and the public halves are published so the chain can be verified without the repository's cooperation.
 _Avoid_: archive key, certificate, secret
+
+**Hybrid key**:
+A signing key that is a composite of an ML-DSA-87 key and an ECDSA P-384 key, generated together and never used apart. It makes hybrid signatures.
+_Avoid_: post-quantum key, PQ key, composite key
+
+**Classical signature**:
+The signature an ECDSA signing key makes: over the SHA-256 digest of the archived item, and small enough to be stored whole in the item's S3 metadata.
+_Avoid_: v1 signature, legacy signature
+
+**Hybrid signature**:
+The signature a hybrid key makes, which verifies only if both its ML-DSA and its ECDSA half do. It is over the signature ref, with a SHA-384 digest, and is stored in a signature sidecar.
+_Avoid_: v2 signature, post-quantum signature
+
+**Signature ref**:
+What one archived item uses to name the signature of another. For a classical signature it is the whole signature string; for a hybrid signature it is the string without the signature itself, which leaves the version, suite, key ID and digest.
+_Avoid_: signature hash, signature ID
+
+**Signature sidecar**:
+The S3 object beside a hybrid-signed archived item that holds its signature, since the signature does not fit in the item's metadata. Its key is the item's key, the digest and `.sig`.
+_Avoid_: signature file, detached signature
 
 **Batch archive**:
 A zip of consecutive archived events written alongside the individual objects, at 1 000 and 10 000 event granularities, so a verifier can walk the chain without fetching every object.

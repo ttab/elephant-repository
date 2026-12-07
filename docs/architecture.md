@@ -304,49 +304,95 @@ byte-equal.
 
 The signature strings, their parsing and their verification come from
 `github.com/ttab/hybridsig/sigchain`, which elephant-distribution shares. There
-are two kinds, and the archive reader verifies both:
+are two kinds, the archive holds both, and the reader verifies both. Why is in
+[ADR 0007](adr/0007-hybrid-archive-signatures.md).
 
 * **Classical**, `v1.<kid>.<digest>.<signature>`: an ECDSA P-384 signature over
   the SHA-256 digest of the object as stored. The whole string is the object's
-  `elephant-signature` metadata. Every object in the archive today has one.
+  `elephant-signature` metadata. It is what an EC signing key makes, and what
+  every object archived before the cutover has.
 * **Hybrid**, `v1.ML-DSA-87-ES384.<kid>.<digest>.<signature>`: a composite
   ML-DSA-87 and ECDSA P-384 signature, which only verifies if both halves do.
   The digest is SHA-384, and the signature is over the first four segments,
   the *ref*, so it covers the version, suite and key ID as well as the digest.
+  It is what a hybrid signing key makes.
+
+**The kind of signature follows the type of the key that is current**, so there
+is no signing mode to configure, and the cutover from one to the other is a key
+rotation.
 
 A hybrid signature is about 6.4 kB and S3 allows 2 kB of object metadata, so
 for a hybrid-signed object the metadata holds the ref and the whole string is
-the body of a **sidecar object** at `<object key>.<digest>.sig`. The digest in
-the key ties a sidecar to one exact content. On read the sidecar is fetched,
-must hold a hybrid signature whose ref equals the metadata, and is then
-verified like any other signature. **A missing or mismatched sidecar is a
-verification failure, never a reason to skip the check.**
+the body of a **sidecar object** at `<object key>.<digest>.sig`, `text/plain`
+with no trailing newline. The digest in the key ties a sidecar to one exact
+content.
 
-A field that names another signature, `parent_signature` and
-`object_signature`, holds its ref. For a classical signature the ref is the
-whole string, so nothing changes for the objects that exist; for a hybrid one
-it leaves the signature segment out, since the link is the digest. The reader
-compares a parent field with the ref of the parent's signature.
+* **The sidecar is written first, then the object.** `storeArchiveObject` does
+  not write the object if the sidecar could not be written, and removes the
+  sidecar if the object then could not be.
+* On read the sidecar is fetched, must hold a hybrid signature whose ref equals
+  the metadata, and is then verified like any other signature. **A missing or
+  mismatched sidecar is a verification failure, never a reason to skip the
+  check.**
+* Sidecars share the prefix of their objects, so the delete and purge listings
+  move and remove them along with the objects. Code that parses what it lists,
+  as `ReadGenerationEvents` does, skips keys ending in `.sig`.
+* A failed write that could not be cleaned up can leave a sidecar without an
+  object. It is harmless: the next attempt has another archived time, so
+  another digest and another sidecar key.
+
+A field that names another signature holds its ref: `parent_signature` and
+`object_signature` in the archive objects, and the schema and exemplar
+signatures in `generation.json`. For a classical signature the ref is the whole
+string, so a hybrid-signed object embeds its classical parent's signature
+exactly as a classical one would. For a hybrid signature the ref leaves the
+signature segment out, since the link is the digest. Whatever holds an object's
+*own* signature holds the whole string: the sidecar, the `signature` columns
+in Postgres, and `signatures.txt` in the batch zips.
 
 The key a signature names has to be of the matching type: an EC P-384 key for a
 classical signature, an `ML-DSA-87-ES384` key for a hybrid one. A mismatch is an
 error, not a fallback.
 
-**This release verifies hybrid signatures but does not make them.**
-`storeArchiveObject` refuses to sign with a hybrid key, because it cannot write
-the sidecar. Sidecars share the prefix of their objects, so the delete and purge
-listings move and remove them along with the objects, and
-`ReadGenerationEvents`, which parses what it lists, skips them.
-
 #### Signing keys
 
 `ensureSigningKeys` runs at archiver startup and then at most once every 24
 hours from the poll loop, under the `LockSigningKeys` advisory transaction lock
-so concurrent replicas cannot both mint a key. Keys are ECDSA P-384, valid for
-180 days, with a new key generated 7 days before the current one expires and a
-2-day heads-up before it is used. Key IDs are base-36 counters. Public keys are
-served unauthenticated at `GET /signing-keys` as JWKS with `iat`/`nbf`/`exp`,
-and written to `signing-keys/<kid>.json` in the archive bucket.
+so concurrent replicas cannot both mint a key. Keys are valid for 180 days,
+with a new key generated 7 days before the current one expires and a 2-day
+heads-up before it is used. Key IDs are base-36 counters, and the counter
+carries on across key types. Public keys are served unauthenticated at
+`GET /signing-keys` as JWKS with `iat`/`nbf`/`exp`, and written to
+`signing-keys/<kid>.json` in the archive bucket.
+
+A key is one of two types, and the key set is mixed from the cutover on:
+
+* **EC P-384**, a `{"kty":"EC","crv":"P-384",…}` JWK. This is what is generated
+  while `--hybrid-archive-signatures` is off and no hybrid key exists.
+* **Hybrid `ML-DSA-87-ES384`**, an `AKP` JWK (RFC 9964):
+  `{"kty":"AKP","alg":"ML-DSA-87-ES384","pub":…}`, where `pub` is the composite
+  public key, 2689 bytes. The stored spec also has `priv`, the ML-DSA seed
+  followed by the ECDSA private key. A composite key is always generated whole,
+  never assembled around an existing EC key.
+
+**`--hybrid-archive-signatures` starts the cutover, and is off by default.**
+With it on, new keys are hybrid, and a newest key that is an EC key is treated
+as due for replacement whatever it has left, so the cutover does not wait up to
+180 days. Nothing else changes at that moment: the hybrid key gets its two-day
+heads-up like any other, and the EC key signs until then. Three things to know
+before turning it on:
+
+* **Every replica has to run a release that has the setting first**, whether
+  or not it is on there. The key is shared through Postgres, so a replica on the
+  release before, which verifies hybrid signatures but cannot write sidecars,
+  would find a current key it has to refuse to sign with, and its archiving
+  would stop. Every *verifier* of the archive has to know the format by then
+  too.
+* The 24-hour reload is what gets the new key to the other replicas, and it has
+  to stay shorter than the heads-up for that to happen before the key is used.
+* **It cannot be turned off again.** Once a hybrid key exists new keys are
+  hybrid whatever the setting says, so that a replica started without it does
+  not quietly take the archive back to EC keys at the next rotation.
 
 Because the replacement is minted 7 days out and only becomes usable after 2,
 handover happens about five days before the outgoing key expires.
@@ -354,7 +400,9 @@ handover happens about five days before the outgoing key expires.
 contains `t`, and returns nil if none does. **`storeArchiveObject` refuses to
 write an object it cannot sign** — that nil check is what guarantees the archive
 never contains an unsigned or wrongly-dated object, and it is the invariant any
-change here has to preserve.
+change here has to preserve. For a hybrid signature the invariant includes the
+sidecar: the object is not written unless its sidecar has been.
+`TestArchiveObjectNeverUnsigned` holds both halves.
 
 The unwelcome consequence today is that a missing key is expressed as a
 per-object error, which the archive workers' retry group escalates into a process

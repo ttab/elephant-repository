@@ -46,6 +46,14 @@ type ArchiverOptions struct {
 	Store              DocStore
 	TypeConfigurations *TypeConfigurations
 	TolerateGaps       bool
+	// HybridSignatures starts the cutover to hybrid ECDSA P-384 +
+	// ML-DSA-87 archive signatures: new signing keys are generated as
+	// hybrid keys, and a newest key that is an EC key is treated as due
+	// for replacement. Objects are signed with whatever kind of key is
+	// current, so nothing changes until the hybrid key has had its
+	// heads-up period. Once a hybrid key exists new keys are hybrid
+	// whatever this is set to.
+	HybridSignatures bool
 }
 
 // Archiver reads unarchived document versions, and statuses and writes a copy
@@ -62,6 +70,7 @@ type Archiver struct {
 	store              DocStore
 	types              *TypeConfigurations
 	tolerateGaps       bool
+	hybridSignatures   bool
 
 	eventArchiverPos    prometheus.Gauge
 	eventsArchived      *prometheus.CounterVec
@@ -100,6 +109,8 @@ func NewArchiver(opts ArchiverOptions) (*Archiver, error) {
 		bucket:       opts.Bucket,
 		assetBucket:  opts.AssetBucket,
 		tolerateGaps: opts.TolerateGaps,
+
+		hybridSignatures: opts.HybridSignatures,
 	}
 
 	m := elephantine.NewMetricsHelper(opts.MetricsRegisterer)
@@ -336,10 +347,17 @@ func (a *Archiver) archiveEventlogItem(
 				"invalid event log item %d: %w", item.ID, err)
 	}
 
+	// The archived item names the signature of its parent by ref.
+	parentRef, err := SignatureRef(state.LastSignature)
+	if err != nil {
+		return postgres.GetEventlogArchiverRow{},
+			fmt.Errorf("signature of event %d: %w", state.Position, err)
+	}
+
 	archiveItem := ArchivedEventlogItem{
 		Event:           event,
 		ParentID:        state.Position,
-		ParentSignature: state.LastSignature,
+		ParentSignature: parentRef,
 		Archived:        time.Now(),
 	}
 
@@ -401,7 +419,7 @@ func (a *Archiver) archiveEventlogItem(
 		return postgres.GetEventlogArchiverRow{},
 			fmt.Errorf("archive event object: %w", objErr)
 	case objRef != nil:
-		archiveItem.ObjectSignature = objRef.Signature
+		archiveItem.ObjectSignature = objRef.Ref
 
 		// We try to clean up the S3 object for the related object if the
 		// operation fails.
@@ -771,20 +789,33 @@ func (a *Archiver) processDeletes(
 }
 
 type archiveObjectRef struct {
+	// Signature is the full signature string of the object. It is what
+	// the database columns that hold an object's own signature get.
 	Signature string
-	Remove    func(ctx context.Context)
+	// Ref is what a field that names the signature of the object holds:
+	// the whole string for a classical signature, the string without its
+	// signature segment for a hybrid one.
+	Ref    string
+	Remove func(ctx context.Context)
 }
 
+// storeArchiveObject signs v with the signing key that is current at its
+// archived time and writes it to the archive.
+//
+// It never writes an object it cannot sign: without a key that is valid at
+// the archived time nothing is written. A classical signature goes in the
+// object metadata. A hybrid signature doesn't fit there, so the metadata gets
+// the ref and the signature is written to a sidecar object first; if the
+// sidecar cannot be written the object isn't either, so an object is never in
+// the archive without its signature.
 func (a *Archiver) storeArchiveObject(
 	ctx context.Context, key string, v ArchivedObject,
 ) (*archiveObjectRef, error) {
 	objectBody, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"delete manifest to JSON: %w", err)
+			"marshal archive object to JSON: %w", err)
 	}
-
-	checksum := sha256.Sum256(objectBody)
 
 	// This is the guard behind the invariant that no object is written to
 	// the archive without a signature made with a key that was valid at
@@ -795,21 +826,30 @@ func (a *Archiver) storeArchiveObject(
 			"no signing key is valid at the archived time of the object")
 	}
 
-	// A hybrid signature doesn't fit in the object metadata and has to be
-	// written as a sidecar object, which this release reads but doesn't
-	// write. Refuse rather than store an object without its signature.
-	if signingKey.Spec.IsHybrid() {
-		return nil, fmt.Errorf(
-			"the current signing key %q is a hybrid key, "+
-				"which this release cannot sign with",
-			signingKey.Spec.KeyID)
-	}
-
+	// The kind of signature follows the type of the key: an EC key gives
+	// a classical signature over the SHA-256 digest of the body, a hybrid
+	// key a hybrid one over the ref with its SHA-384 digest.
 	signature, err := sigchain.Sign(
 		signingKey.Spec, sigchain.VersionV1, objectBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign archive data: %w", err)
 	}
+
+	sigStr := signature.String()
+	sigRef := signature.Ref()
+
+	var removeSidecar func(ctx context.Context)
+
+	if signature.IsHybrid() {
+		remove, err := a.storeSignatureSidecar(ctx, key, sigRef, sigStr)
+		if err != nil {
+			return nil, err
+		}
+
+		removeSidecar = remove
+	}
+
+	checksum := sha256.Sum256(objectBody)
 
 	putRes, err := a.s3.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:            aws.String(a.bucket),
@@ -822,17 +862,30 @@ func (a *Archiver) storeArchiveObject(
 		ContentType:   aws.String("application/json"),
 		ContentLength: aws.Int64(int64(len(objectBody))),
 		Metadata: map[string]string{
-			MetaSignature: signature.String(),
+			// The ref of a classical signature is the whole string.
+			MetaSignature: sigRef,
 		},
 	})
 	if err != nil {
+		if removeSidecar != nil {
+			// The caller's context may be what failed the put.
+			cleanupCtx, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+
+			removeSidecar(cleanupCtx)
+		}
+
 		return nil, fmt.Errorf(
 			"failed to store archive object: %w", err)
 	}
 
 	ref := archiveObjectRef{
-		Signature: signature.String(),
+		Signature: sigStr,
+		Ref:       sigRef,
 		Remove: func(ctx context.Context) {
+			// The object goes first, so that it is never there
+			// without its signature.
 			_, cErr := a.s3.DeleteObject(ctx, &s3.DeleteObjectInput{
 				Bucket:    aws.String(a.bucket),
 				Key:       aws.String(key),
@@ -844,11 +897,66 @@ func (a *Archiver) storeArchiveObject(
 					elephantine.LogKeyError, cErr,
 					elephantine.LogKeyBucket, a.bucket,
 					elephantine.LogKeyObjectKey, key)
+
+				return
+			}
+
+			if removeSidecar != nil {
+				removeSidecar(ctx)
 			}
 		},
 	}
 
 	return &ref, nil
+}
+
+// storeSignatureSidecar writes the sidecar object that holds the full string
+// of the hybrid signature of the object at key. It returns a function that
+// removes the sidecar again. The digest in the sidecar key is that of one
+// exact object body, and every body carries its own archived time, so
+// removing the sidecar of a failed write cannot take the signature of
+// another write of the same object with it.
+func (a *Archiver) storeSignatureSidecar(
+	ctx context.Context, key string, sigRef string, signature string,
+) (func(ctx context.Context), error) {
+	sidecarKey, err := SignatureSidecarKey(key, sigRef)
+	if err != nil {
+		return nil, fmt.Errorf("get signature sidecar key: %w", err)
+	}
+
+	body := []byte(signature)
+	checksum := sha256.Sum256(body)
+
+	putRes, err := a.s3.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:            aws.String(a.bucket),
+		Key:               aws.String(sidecarKey),
+		Body:              bytes.NewReader(body),
+		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
+		ChecksumSHA256: aws.String(
+			base64.StdEncoding.EncodeToString(checksum[:]),
+		),
+		ContentType:   aws.String("text/plain"),
+		ContentLength: aws.Int64(int64(len(body))),
+	})
+	if err != nil {
+		return nil, fmt.Errorf(
+			"failed to store signature sidecar: %w", err)
+	}
+
+	return func(ctx context.Context) {
+		_, cErr := a.s3.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket:    aws.String(a.bucket),
+			Key:       aws.String(sidecarKey),
+			VersionId: putRes.VersionId,
+		})
+		if cErr != nil {
+			a.logger.ErrorContext(ctx,
+				"failed to clean up signature sidecar after failure",
+				elephantine.LogKeyError, cErr,
+				elephantine.LogKeyBucket, a.bucket,
+				elephantine.LogKeyObjectKey, sidecarKey)
+		}
+	}, nil
 }
 
 func (a *Archiver) processRestores(
@@ -1536,6 +1644,12 @@ func (a *Archiver) archiveDocumentVersion(
 		return nil, errDocumentDeleted
 	}
 
+	// The archived object names the signature of its parent by ref.
+	parentRef, err := SignatureRef(unarchived.ParentSignature.String)
+	if err != nil {
+		return nil, fmt.Errorf("parent signature: %w", err)
+	}
+
 	dv := ArchivedDocumentVersion{
 		UUID:            unarchived.UUID,
 		URI:             unarchived.URI,
@@ -1547,7 +1661,7 @@ func (a *Archiver) archiveDocumentVersion(
 		Meta:            unarchived.Meta,
 		DocumentData:    unarchived.DocumentData,
 		MainDocument:    pg.ToUUIDPointer(unarchived.MainDoc),
-		ParentSignature: unarchived.ParentSignature.String,
+		ParentSignature: parentRef,
 		Archived:        time.Now(),
 		EventID:         event.ID,
 		Attached:        event.AttachedObjects,
@@ -1653,6 +1767,12 @@ func (a *Archiver) archiveDocumentStatus(
 		metaData = d
 	}
 
+	// The archived object names the signature of its parent by ref.
+	parentRef, err := SignatureRef(unarchived.ParentSignature.String)
+	if err != nil {
+		return nil, fmt.Errorf("parent signature: %w", err)
+	}
+
 	ds := ArchivedDocumentStatus{
 		EventID:         event.ID,
 		UUID:            unarchived.UUID,
@@ -1663,7 +1783,7 @@ func (a *Archiver) archiveDocumentStatus(
 		Created:         unarchived.Created.Time,
 		CreatorURI:      unarchived.CreatorUri,
 		Meta:            metaData,
-		ParentSignature: unarchived.ParentSignature.String,
+		ParentSignature: parentRef,
 		Archived:        time.Now(),
 		Language:        event.Language,
 		MetaDocVersion:  unarchived.MetaDocVersion.Int64,
@@ -1767,9 +1887,27 @@ func (a *Archiver) ensureSigningKeys(ctx context.Context) (outErr error) {
 		keyID = cid
 	}
 
-	if latestKey == nil || time.Until(latestKey.NotAfter) < generateNewMargin {
-		keySpec, err := sigchain.GenerateKeySpec(
-			strconv.FormatInt(keyID+1, 36))
+	// Once a hybrid key exists there is no way back to EC keys: the
+	// setting starts the cutover, it doesn't have to stay on to keep it.
+	hybrid := a.hybridSignatures ||
+		(latestKey != nil && latestKey.Spec.IsHybrid())
+
+	// A key is due for replacement when it is about to expire, and, when
+	// we're to sign with hybrid keys, when it is an EC key. The cutover
+	// doesn't wait for the EC key to run out.
+	due := latestKey == nil ||
+		time.Until(latestKey.NotAfter) < generateNewMargin ||
+		(hybrid && !latestKey.Spec.IsHybrid())
+
+	if due {
+		kid := strconv.FormatInt(keyID+1, 36)
+
+		generate := sigchain.GenerateKeySpec
+		if hybrid {
+			generate = sigchain.GenerateHybridKeySpec
+		}
+
+		keySpec, err := generate(kid)
 		if err != nil {
 			return fmt.Errorf("failed to generate key: %w", err)
 		}

@@ -15,6 +15,21 @@ happens rather than at the document's next version or status. Without
 `include_acls` the ACL event itself is still not sent, except when it adds a
 document to the set, which a set document regaining access now does.
 
+**Behaviour change (archive signatures):** the archive can be signed with
+hybrid ECDSA P-384 + ML-DSA-87 keys. Nothing changes until
+`--hybrid-archive-signatures` (`HYBRID_ARCHIVE_SIGNATURES`, default off) is
+turned on: a hybrid key is then generated at once and signs new objects after
+its two-day heads-up. Those objects have a five-segment signature,
+`v1.ML-DSA-87-ES384.<kid>.<sha384>.<signature>`; their
+`elephant-signature` metadata holds only the first four segments, and the whole
+string is in a sidecar object at `<object key>.<sha384>.sig`. Existing objects
+and their signatures are untouched. Turn the setting on only when every replica
+runs a release that has it and every verifier of the archive reads the new
+format, and note that it cannot be turned off again. The formats are in
+[signature formats](docs/architecture.md#signature-formats), the steps in
+[docs/ops.md](docs/ops.md#common-operations), and the reasoning in
+[ADR 0007](docs/adr/0007-hybrid-archive-signatures.md).
+
 Changes:
 
 - A document set no longer sends updates about an included document to a
@@ -23,6 +38,12 @@ Changes:
   unreadable included document went out with full meta and document, and its
   status, workflow and ACL events went out too, as did those of a document the
   subscriber had lost access to.
+- New archive objects name other signatures by ref in `parent_signature`,
+  `object_signature` and the schema and exemplar signatures of
+  `generation.json`. For a classical signature that is the whole string, as
+  before; for a hybrid one it is the string without its signature segment.
+  `GET /signing-keys` and `signing-keys/<kid>.json` carry `AKP` JWKs for
+  hybrid keys beside the `EC` ones. (ELE-1870)
 - The archive reader verifies hybrid ECDSA P-384 + ML-DSA-87 signatures as
   well as the existing ones, and `GET /signing-keys` and
   `signing-keys/<kid>.json` can carry the `AKP` keys behind them. Nothing is
