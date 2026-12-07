@@ -19,7 +19,7 @@ import (
 // whenever a document enters the "withheld" workflow state or the publish time
 // is set or changed on an assignment.
 //
-// This controls how quickly new scheduled articles are discovered, it does not
+// This controls how quickly new scheduled documents are discovered, it does not
 // reflect the resolution at which publishing can be scheduled, or how often the
 // scheduler can act on set times.
 const SchedulerMaxPollInterval = 1 * time.Minute
@@ -155,7 +155,7 @@ func (s *Scheduler) iteration(ctx context.Context) (time.Time, error) {
 
 	upcoming, err := s.store.GetScheduled(ctx, after, s.excludeSources)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("get scheduled articles: %w", err)
+		return time.Time{}, fmt.Errorf("get scheduled documents: %w", err)
 	}
 
 	if len(upcoming) == 0 {
@@ -206,7 +206,7 @@ func (s *Scheduler) iteration(ctx context.Context) (time.Time, error) {
 
 		_, err := s.docs.Update(authCtx, &update)
 		if err != nil {
-			s.logger.ErrorContext(authCtx, "failed to publish scheduled article",
+			s.logger.ErrorContext(authCtx, "failed to publish scheduled document",
 				elephantine.LogKeyDocumentUUID, sch.UUID,
 				elephantine.LogKeyDocumentStatus, "withheld",
 				elephantine.LogKeyDocumentStatusID, sch.StatusID,
