@@ -88,9 +88,59 @@ type TestContext struct {
 	Workflows        rpc.Workflows
 	Env              itest.Environment
 
+	// DB is the connection pool of the server.
+	DB *pgxpool.Pool
+
+	// archiverOptions is what the server's archiver is created with, for
+	// tests that run archivers of their own.
+	archiverOptions repository.ArchiverOptions
+
 	// workers tracks the goroutines started on the test's behalf, both the
 	// server's background workers and the clients the helpers connect.
 	workers *workerGroup
+}
+
+// StartArchiver runs an archiver beside the server, for tests that need more
+// than the one the server can be started with: a server started without
+// RunArchiver, and archivers that are started and stopped as the test goes.
+// The returned function stops the archiver and waits for it.
+func (tc *TestContext) StartArchiver(
+	t *testing.T, hybridSignatures bool,
+) (stop func()) {
+	t.Helper()
+
+	opts := tc.archiverOptions
+	opts.HybridSignatures = hybridSignatures
+	// Every archiver registers the same metrics.
+	opts.MetricsRegisterer = prometheus.NewRegistry()
+
+	archiver, err := repository.NewArchiver(opts)
+	test.Mustf(t, err, "create archiver")
+
+	// Cancelling the context is what stops an archiver. Archiver.Stop
+	// does the same, but cannot be called before Run has got going.
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	tc.workers.run(ctx, "archiver", func(ctx context.Context) error {
+		defer close(done)
+
+		return archiver.Run(ctx)
+	})
+
+	stop = func() {
+		cancel()
+
+		select {
+		case <-done:
+		case <-time.After(workerStopTimeout):
+			t.Fatal("the archiver did not stop")
+		}
+	}
+
+	t.Cleanup(stop)
+
+	return stop
 }
 
 // testServer is the handle the suite has on the API server: the base URL to
@@ -299,6 +349,9 @@ func (tc *TestContext) MetricsClient(
 
 type testingServerOptions struct {
 	RunArchiver bool
+	// HybridArchiveSignatures runs the archiver with the setting that
+	// starts the cutover to hybrid signing keys.
+	HybridArchiveSignatures bool
 	// BeforeArchiver runs before the archiver is started, with the
 	// database the archiver will find.
 	BeforeArchiver     func(t *testing.T, db *pgxpool.Pool)
@@ -465,21 +518,24 @@ func testingAPIServer(
 
 	t.Cleanup(sse.Stop)
 
+	archiverOptions := repository.ArchiverOptions{
+		Logger:             logger,
+		S3:                 env.S3,
+		Bucket:             env.Bucket,
+		AssetBucket:        env.AssetBucket,
+		DB:                 dbpool,
+		MetricsRegisterer:  reg,
+		Store:              store,
+		TypeConfigurations: typeConf,
+		HybridSignatures:   opts.HybridArchiveSignatures,
+	}
+
 	if opts.RunArchiver {
 		if opts.BeforeArchiver != nil {
 			opts.BeforeArchiver(t, dbpool)
 		}
 
-		archiver, err := repository.NewArchiver(repository.ArchiverOptions{
-			Logger:             logger,
-			S3:                 env.S3,
-			Bucket:             env.Bucket,
-			AssetBucket:        env.AssetBucket,
-			DB:                 dbpool,
-			MetricsRegisterer:  reg,
-			Store:              store,
-			TypeConfigurations: typeConf,
-		})
+		archiver, err := repository.NewArchiver(archiverOptions)
 		test.Mustf(t, err, "create archiver")
 
 		workers.run(ctx, "archiver", archiver.Run)
@@ -635,6 +691,8 @@ func testingAPIServer(
 		Schemas:          schemaService,
 		WorkflowProvider: workflows,
 		Env:              env,
+		DB:               dbpool,
+		archiverOptions:  archiverOptions,
 		workers:          workers,
 	}
 

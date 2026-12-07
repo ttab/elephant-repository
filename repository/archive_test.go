@@ -344,8 +344,9 @@ func TestArchiveSidecarsFollowDocument(t *testing.T) {
 		return err
 	})
 
-	// This release doesn't write sidecars, so put one where a later
-	// release would have.
+	// The document is signed with an EC key and so has no sidecars. Put
+	// one where a hybrid signature would have had it: what moves and
+	// removes the objects must not care which kind of signature they have.
 	sidecarKey, err := repo.SignatureSidecarKey(
 		objectKey, vec.V1ChildOfClassical.Ref)
 	test.Mustf(t, err, "get sidecar key")
