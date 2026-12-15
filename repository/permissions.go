@@ -54,6 +54,7 @@ const (
 	ScopeDocumentRestore      = "doc_restore"
 	ScopeDocumentPurge        = "doc_purge"
 	ScopeDocumentWrite        = "doc_write"
+	ScopeDocumentSetEvaluate  = "docset_evaluate"
 	ScopeMetaDocumentWriteAll = "meta_doc_write_all"
 	ScopeDocumentImport       = "doc_import"
 	ScopeAssetUpload          = "asset_upload"
@@ -186,4 +187,28 @@ func missingScopeError(scopes []string) error {
 	// what to ask for instead of parsing the message.
 	return rpc.WithMeta(err,
 		rpc.MetaRequiredScopes, strings.Join(scopes, " "))
+}
+
+// authorizePrincipal checks that the caller may evaluate access as the given
+// principal, which reveals what the principal can read: the principal must be
+// the caller's own subject or one of its units, unless the caller can read
+// every document anyway.
+func authorizePrincipal(
+	auth *elephantine.AuthInfo, field string, principal string,
+) error {
+	if principal == "" {
+		return rpc.RequiredArgument(field)
+	}
+
+	if auth.Claims.HasAnyScope(ScopeDocumentReadAll, ScopeDocumentAdmin) {
+		return nil
+	}
+
+	if principal == auth.Claims.Subject ||
+		slices.Contains(auth.Claims.Units, principal) {
+		return nil
+	}
+
+	return rpc.PermissionDeniedf(
+		"%s: %q is not one of the caller's identities", field, principal)
 }

@@ -40,17 +40,31 @@ type docStreamBuf struct {
 	items []DocumentStreamItem
 	head  int
 	len   int
+	// floor is the ID of the newest event that the buffer cannot account
+	// for: the last item it evicted, or the stream position it started
+	// at. Every event after the floor that reached the stream is in the
+	// buffer. Comparing with the oldest item instead would be wrong both
+	// ways: event IDs in the buffer have gaps, as restore events never
+	// reach it, and an empty buffer has no oldest item at all.
+	floor int64
 }
 
-func newDocStreamBuf(size int) docStreamBuf {
+func newDocStreamBuf(size int, floor int64) docStreamBuf {
 	return docStreamBuf{
 		items: make([]DocumentStreamItem, size),
+		floor: floor,
 	}
 }
 
 // put appends an item to the buffer, overwriting the oldest when full.
 func (b *docStreamBuf) put(item DocumentStreamItem) {
 	size := len(b.items)
+
+	// When the buffer is full head points at the oldest item, which is
+	// about to be evicted.
+	if b.len == size {
+		b.floor = b.items[b.head].Event.ID
+	}
 
 	b.items[b.head] = item
 	b.head = (b.head + 1) % size
@@ -60,36 +74,34 @@ func (b *docStreamBuf) put(item DocumentStreamItem) {
 	}
 }
 
-// itemsFrom returns items with Event.ID >= from. Returns (nil, false) if from
-// is older than the earliest item in the buffer. Returns (nil, true) if the
-// buffer is empty or from > latest Event.ID.
-func (b *docStreamBuf) itemsFrom(from int64) ([]DocumentStreamItem, bool) {
-	if b.len == 0 {
-		return nil, true
+// itemsAfter returns the items with an Event.ID greater than after, at most
+// limit of them unless limit is zero. Returns (nil, false) if events after
+// after may have been evicted from the buffer.
+func (b *docStreamBuf) itemsAfter(
+	after int64, limit int,
+) ([]DocumentStreamItem, bool) {
+	if after < b.floor {
+		return nil, false
 	}
 
 	size := len(b.items)
 
 	// Start is the index of the oldest item.
 	start := (b.head - b.len + size) % size
-	oldest := b.items[start].Event.ID
-	newest := b.items[(b.head-1+size)%size].Event.ID
-
-	if from < oldest {
-		return nil, false
-	}
-
-	if from > newest {
-		return nil, true
-	}
 
 	var result []DocumentStreamItem
 
 	for i := range b.len {
 		idx := (start + i) % size
 
-		if b.items[idx].Event.ID >= from {
-			result = append(result, b.items[idx])
+		if b.items[idx].Event.ID <= after {
+			continue
+		}
+
+		result = append(result, b.items[idx])
+
+		if limit > 0 && len(result) == limit {
+			break
 		}
 	}
 
@@ -114,12 +126,25 @@ func NewDocumentStream(
 
 	store.OnEventlog(ctx, ch)
 
+	// The stream starts at the head of the eventlog. Reading the head
+	// after subscribing to notifications means that no event can fall
+	// between the two.
+	startCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	lastID, err := store.GetLastEventID(startCtx)
+	if err != nil && !IsStoreErrorCode(err, ErrCodeNotFound) {
+		return nil, fmt.Errorf("read the eventlog head: %w", err)
+	}
+
 	s := DocumentStream{
 		ctx:       ctx,
 		log:       log,
 		consumers: make(map[int64]DocumentStreamHandlerFunc),
-		buf:       newDocStreamBuf(bufferSize),
-		lastID:    -1, // Start from last event.
+		buf:       newDocStreamBuf(bufferSize, lastID),
+		position:  lastID,
+		wake:      make(chan struct{}),
+		lastID:    lastID,
 		eventChan: ch,
 		store:     store,
 	}
@@ -145,10 +170,12 @@ func NewDocumentStream(
 		Help: "Number of currently connected docstream subscribers.",
 	})
 
-	err := prom.Err()
+	err = prom.Err()
 	if err != nil {
 		return nil, fmt.Errorf("register metrics: %w", err)
 	}
+
+	s.mPosition.Set(float64(lastID))
 
 	go s.handleEvents()
 
@@ -167,6 +194,12 @@ type DocumentStream struct {
 	serial    int64
 	consumers map[int64]DocumentStreamHandlerFunc
 	buf       docStreamBuf
+	// position is the ID of the last event the stream has read, guarded
+	// by m. It can be past the newest buffered item, as restore events
+	// are read but not buffered.
+	position int64
+	// wake is closed and replaced, under m, whenever position advances.
+	wake chan struct{}
 
 	mEmitEvents  *prometheus.CounterVec
 	mPosition    prometheus.Gauge
@@ -184,13 +217,11 @@ func (s *DocumentStream) handleEvents() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case id := <-s.eventChan:
+		case <-s.eventChan:
 			s.emitMu.Lock()
 
 			err := elephantine.CallWithRecover(s.ctx,
-				func(ctx context.Context) error {
-					return s.emitEvents(ctx, id)
-				})
+				s.emitEvents)
 			if err != nil {
 				s.log.Error("failed to emit document stream items",
 					elephantine.LogKeyError, err)
@@ -201,13 +232,17 @@ func (s *DocumentStream) handleEvents() {
 	}
 }
 
-func (s *DocumentStream) emitEvents(
-	ctx context.Context, observed int64,
-) (outErr error) {
-	if s.lastID == -1 {
-		s.lastID = observed - 1
-	}
+// docStreamBatchSize is the number of events the document stream reads from the
+// eventlog at a time.
+const docStreamBatchSize = 50
 
+// emitEvents reads a batch of events after lastID, buffers them and fans them
+// out to the consumers. A full batch means that there can be more events
+// waiting, so it queues another run rather than waiting for the next
+// notification, which may be long in coming after a burst of writes. Each run
+// releases emitMu in between, so that subscribers aren't held up for the whole
+// catch-up.
+func (s *DocumentStream) emitEvents(ctx context.Context) (outErr error) {
 	s.mEmitEvents.WithLabelValues("start").Inc()
 
 	defer func() {
@@ -226,18 +261,70 @@ func (s *DocumentStream) emitEvents(
 
 	defer cancel()
 
-	events, err := s.store.GetEventlog(ctx, s.lastID, 50)
+	events, err := s.store.GetEventlog(ctx, s.lastID, docStreamBatchSize)
 	if err != nil {
 		return fmt.Errorf("fetch eventlog after %d: %w", s.lastID, err)
 	}
 
+	if len(events) == 0 {
+		return nil
+	}
+
+	if len(events) == docStreamBatchSize {
+		select {
+		case s.eventChan <- events[len(events)-1].ID:
+		default:
+		}
+	}
+
+	// The position moves past every event that was read, including the
+	// restore events that are dropped below. Leaving it at the last
+	// emitted event would make a batch of nothing but restore events be
+	// read again on every notification, forever.
+	lastRead := events[len(events)-1].ID
+
+	items, err := loadDocumentStreamItems(ctx, s.store, events)
+	if err != nil {
+		return err
+	}
+
+	s.m.Lock()
+
+	for i := range items {
+		s.buf.put(items[i])
+	}
+
+	s.lastID = lastRead
+	s.position = lastRead
+
+	s.mPosition.Set(float64(lastRead))
+
+	if len(items) > 0 {
+		for _, h := range s.consumers {
+			h(items)
+		}
+	}
+
+	close(s.wake)
+	s.wake = make(chan struct{})
+
+	s.m.Unlock()
+
+	return nil
+}
+
+// loadDocumentStreamItems drops the events generated during restores and
+// enriches the rest with the latest version and meta of their documents.
+func loadDocumentStreamItems(
+	ctx context.Context, store DocStore, events []Event,
+) ([]DocumentStreamItem, error) {
 	// Ignore events generated during restores.
-	events = slices.DeleteFunc(events, func(e Event) bool {
+	events = slices.DeleteFunc(slices.Clone(events), func(e Event) bool {
 		return e.SystemState == SystemStateRestoring
 	})
 
 	if len(events) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	data := make(map[uuid.UUID]*DocumentStreamData)
@@ -267,7 +354,7 @@ func (s *DocumentStream) emitEvents(
 	grp, gCtx := errgroup.WithContext(ctx)
 
 	grp.Go(func() error {
-		metaInfo, err := s.store.BulkGetDocumentMeta(gCtx, docIDs)
+		metaInfo, err := store.BulkGetDocumentMeta(gCtx, docIDs)
 		if err != nil {
 			return fmt.Errorf("get meta information for events: %w", err)
 		}
@@ -284,7 +371,7 @@ func (s *DocumentStream) emitEvents(
 	})
 
 	grp.Go(func() error {
-		docRes, err := s.store.BulkGetDocuments(gCtx, bulkGet)
+		docRes, err := store.BulkGetDocuments(gCtx, bulkGet)
 		if err != nil {
 			return fmt.Errorf("get documents for events: %w", err)
 		}
@@ -302,9 +389,9 @@ func (s *DocumentStream) emitEvents(
 		return nil
 	})
 
-	err = grp.Wait()
+	err := grp.Wait()
 	if err != nil {
-		return fmt.Errorf("load data: %w", err)
+		return nil, fmt.Errorf("load data: %w", err)
 	}
 
 	items := make([]DocumentStreamItem, 0, len(events))
@@ -317,23 +404,34 @@ func (s *DocumentStream) emitEvents(
 		})
 	}
 
-	s.m.Lock()
+	return items, nil
+}
 
-	for i := range items {
-		s.buf.put(items[i])
+// ItemsAfter returns the buffered items after the given event ID, at most limit
+// of them, together with the position they bring a reader to and a channel that
+// is closed when the stream's position next advances. The position is that of
+// the last returned item when the result was cut short by the limit, and
+// otherwise the stream's own, which can be past the last item as restore events
+// are not buffered. Returns ok false if events after after may have left the
+// buffer, in which case the reader has to go to the eventlog.
+func (s *DocumentStream) ItemsAfter(
+	after int64, limit int,
+) (_ []DocumentStreamItem, position int64, wake <-chan struct{}, ok bool) {
+	s.m.RLock()
+	defer s.m.RUnlock()
 
-		s.lastID = items[i].Event.ID
-
-		s.mPosition.Set(float64(s.lastID))
+	items, ok := s.buf.itemsAfter(after, limit)
+	if !ok {
+		return nil, 0, s.wake, false
 	}
 
-	for _, h := range s.consumers {
-		h(items)
+	position = s.position
+
+	if limit > 0 && len(items) == limit {
+		position = items[len(items)-1].Event.ID
 	}
 
-	s.m.Unlock()
-
-	return nil
+	return items, position, s.wake, true
 }
 
 // Subscribe registers a handler for new document stream items. The handler
@@ -359,16 +457,16 @@ func (s *DocumentStream) Subscribe(
 	go s.unsubscribeOnCancel(ctx, id)
 }
 
-// SubscribeFrom replays buffered items with Event.ID >= from to replayHandler,
+// SubscribeFrom replays buffered items with Event.ID > after to replayHandler,
 // then registers liveHandler for subsequent live events. The replay is
 // delivered synchronously under the emit lock before liveHandler is registered,
 // so no live event can precede or interleave with the replay. This lets callers
 // treat the replay (a bounded catch-up) and the live stream differently, e.g.
 // exempt the replay from rate limiting. Returns false without subscribing if
-// the requested position is older than the buffer. liveHandler is automatically
-// unregistered when ctx or the stream context is cancelled.
+// events after the requested position may have left the buffer. liveHandler is
+// automatically unregistered when ctx or the stream context is cancelled.
 func (s *DocumentStream) SubscribeFrom(
-	ctx context.Context, from int64,
+	ctx context.Context, after int64,
 	replayHandler, liveHandler DocumentStreamHandlerFunc,
 ) bool {
 	s.emitMu.Lock()
@@ -376,7 +474,7 @@ func (s *DocumentStream) SubscribeFrom(
 
 	s.m.Lock()
 
-	replay, ok := s.buf.itemsFrom(from)
+	replay, ok := s.buf.itemsAfter(after, 0)
 	if !ok {
 		s.m.Unlock()
 

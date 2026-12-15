@@ -32,6 +32,12 @@ type DocStore interface {
 	BulkGetDocuments(
 		ctx context.Context, documents []BulkGetReference,
 	) ([]BulkGetItem, error)
+	// BulkGetVersionSearchInfo loads the intrinsic timespans and labels
+	// of the referenced document versions. Versions that don't exist are
+	// left out.
+	BulkGetVersionSearchInfo(
+		ctx context.Context, refs []BulkGetReference,
+	) ([]VersionSearchInfo, error)
 	// ListDocuments lists documents matching a selector, in UUID order.
 	ListDocuments(
 		ctx context.Context, q ListDocumentsQuery,

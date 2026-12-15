@@ -25,7 +25,7 @@ require (
 	github.com/tmaxmax/go-sse v0.12.0
 	github.com/ttab/darknut v0.1.3
 	github.com/ttab/eleconf v1.2.0
-	github.com/ttab/elephant-api v0.31.0
+	github.com/ttab/elephant-api v0.35.1-0.20261215152638-0db35be2ee07
 	github.com/ttab/elephantine v0.32.0
 	github.com/ttab/langos v0.1.1
 	github.com/ttab/mage v0.17.0

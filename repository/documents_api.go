@@ -72,6 +72,11 @@ func NewDocumentsService(
 		return nil, err
 	}
 
+	sets, err := newSetsMetrics(metricsRegisterer)
+	if err != nil {
+		return nil, err
+	}
+
 	svc := DocumentsService{
 		socketKey:       socketKey,
 		store:           store,
@@ -83,6 +88,7 @@ func NewDocumentsService(
 		docTypes:        docTypes,
 		docCache:        docCache,
 		listing:         listing,
+		sets:            sets,
 		listMaxBytes:    DefaultListDocumentsMaxBytes,
 	}
 
@@ -119,7 +125,9 @@ type DocumentsService struct {
 	docTypes        *TypeConfigurations
 	docCache        BulkDocCache
 	listing         *listingMetrics
+	sets            *setsMetrics
 	listMaxBytes    int
+	stream          *DocumentStream
 }
 
 // GetSocketToken implements repository.Documents.

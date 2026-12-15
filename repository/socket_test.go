@@ -1369,7 +1369,7 @@ func TestIntegrationSocketEventlogResumeOOB(t *testing.T) {
 		ConfigDirectory:    filepath.Join(socketDir, "config"),
 		// Tiny buffer so a handful of writes rotate the resume position out
 		// of range.
-		EventlogStream: repository.EventlogStreamConfig{BufferSize: 2},
+		DocumentStreamBuffer: 2,
 	})
 
 	client, conn, rc := dialEventlogSocket(t, tc)

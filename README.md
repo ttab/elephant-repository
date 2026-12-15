@@ -227,7 +227,7 @@ holds the lock and does the work.
 
 | Flag | Env | Default | What it does |
 |---|---|---|---|
-| `--eventlog-buffer-size` | `EVENTLOG_BUFFER_SIZE` | `500` | Events kept per instance for websocket resume. A client asking to resume from further back gets `eventlog_resume_oob` and must fall back to the `Documents.Eventlog` RPC. The buffer is per-instance, so reconnects that land elsewhere can miss even within the window. |
+| `--eventlog-buffer-size` | `EVENTLOG_BUFFER_SIZE` | `500` | Events kept per instance for websocket resume. A client asking to resume from further back gets `eventlog_resume_oob` and must fall back to the `Documents.Eventlog` RPC. The buffer is per-instance, so reconnects that land elsewhere can miss even within the window. `Documents.EvaluateSets` reads from the same buffer and falls back to the eventlog below it. |
 | `--eventlog-stream-burst` | `EVENTLOG_STREAM_BURST` | `70` | Token-bucket burst per subscription. |
 | `--eventlog-stream-rate` | `EVENTLOG_STREAM_RATE` | `10` | Token-bucket rate, events/second, per subscription. On exceed the events that fit are sent, then a `rate_limited` error, then the subscription is stopped and the client is expected to resubscribe. The initial resume replay is exempt. Keep burst comfortably above the largest batch a client can legitimately receive at once. |
 
