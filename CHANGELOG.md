@@ -54,6 +54,8 @@ Changes:
   unreadable included document went out with full meta and document, and its
   status, workflow and ACL events went out too, as did those of a document the
   subscriber had lost access to.
+- Dependency upgrades: elephant-api to v0.35.1 (`EvaluateSets` and the
+  `ListDocuments` principal options).
 
 ## [v1.12.1] - 2026-11-30
 
