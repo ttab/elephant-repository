@@ -308,8 +308,11 @@ type testingServerOptions struct {
 	EmitWorkflowEvent  bool
 	EmitACLEvent       bool
 	// EventlogStream overrides the eventlog stream config for the socket
-	// handler. A zero BufferSize defaults to 500.
+	// handler.
 	EventlogStream repository.EventlogStreamConfig
+	// DocumentStreamBuffer overrides the size of the document stream's
+	// buffer. Zero means DefaultEventlogBufferSize.
+	DocumentStreamBuffer int
 	// ListDocumentsMaxBytes overrides the ListDocuments page byte cap.
 	ListDocumentsMaxBytes int
 	// Stack overrides the protocol stack the test clients are built for.
@@ -527,6 +530,17 @@ func testingAPIServer(
 			opts.ListDocumentsMaxBytes))
 	}
 
+	streamBuffer := opts.DocumentStreamBuffer
+	if streamBuffer == 0 {
+		streamBuffer = repository.DefaultEventlogBufferSize
+	}
+
+	docStream, err := repository.NewDocumentStream(
+		ctx, logger, reg, store, streamBuffer)
+	test.Mustf(t, err, "create document stream")
+
+	docOpts = append(docOpts, repository.WithDocumentStream(docStream))
+
 	docService, err := repository.NewDocumentsService(
 		store,
 		repository.NewSchedulePGStore(dbpool),
@@ -592,7 +606,7 @@ func testingAPIServer(
 		ctx, logger, reg,
 		store, docCache, authParser, &socketKey.PublicKey,
 		[]string{"localhost", "example.ecms.se"},
-		opts.EventlogStream)
+		docStream, opts.EventlogStream)
 	test.Mustf(t, err, "set up socket handler")
 
 	repository.RegisterAPIs(srv, svcOpt,

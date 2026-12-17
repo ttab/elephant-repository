@@ -101,7 +101,8 @@ shared with me".
 | `GetDeliverableInfo` | `doc_read`, `doc_read_all`, `doc_admin` | yes | Read, rejects |
 | `BulkGet` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read, filters |
 | `GetMatching` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read, filters |
-| `ListDocuments` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read, filters — rows the caller cannot read still count against the page `limit`. |
+| `ListDocuments` | `doc_read`, `doc_read_all`, `doc_admin`; `docset_evaluate` with `principal` | — | Read, filters — rows the caller cannot read still count against the page `limit`. With `principal` the check is the principal's, and `doc_read_all` and `doc_admin` don't bypass it; see below. |
+| `EvaluateSets` | `docset_evaluate` | — | Read as each spec's principal, filters into no-match verdicts; `doc_read_all` and `doc_admin` don't bypass it. |
 | `GetStatusOverview` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read, filters |
 | `BulkGetDeliverableInfo` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read, filters |
 | `BulkGetAssignmentInfo` | `doc_read`, `doc_read_all`, `doc_admin` | — | Read on each assignment's planning item, filters — checked after the lookup, since the caller names only assignments. At most 200 UUIDs. |
@@ -138,6 +139,21 @@ about:
   including the UUIDs, types, statuses and ACLs of documents the caller cannot
   read. It does not include document bodies, but it is not a scoped view of the
   repository either.
+
+### Evaluating as a principal
+
+`EvaluateSets`, and `ListDocuments` with `principal`, answer what a grantee
+other than the caller can read, which is what persistent document sets need.
+They require `docset_evaluate`, and every principal named must be the caller's
+own subject or one of its units unless the caller also has `doc_read_all` or
+`doc_admin`, in which case it can read everything anyway. Otherwise the call is
+`permission_denied`. The ACL check is made as the principal alone, never with
+the caller's scopes, so a `doc_admin` caller gets the principal's view.
+
+elephant-collab holds `docset_evaluate` and `doc_admin` and evaluates sets for
+many units in one call. The repository cannot see who collab then serves the
+results to; collab checks that each of its callers carries the set's
+principal.
 
 ## Schemas
 

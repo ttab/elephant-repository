@@ -430,6 +430,54 @@ func (q *Queries) BulkGetDocumentInfo(ctx context.Context, arg BulkGetDocumentIn
 	return items, nil
 }
 
+const bulkGetDocumentVersionSearchInfo = `-- name: BulkGetDocumentVersionSearchInfo :many
+WITH refs AS (
+     SELECT unnest($1::uuid[]) AS uuid,
+            unnest($2::bigint[]) AS version
+)
+SELECT v.uuid, v.version, v.time, v.labels
+FROM refs AS r
+     INNER JOIN document_version AS v ON
+           v.uuid = r.uuid AND v.version = r.version
+`
+
+type BulkGetDocumentVersionSearchInfoParams struct {
+	Uuids    []uuid.UUID
+	Versions []int64
+}
+
+type BulkGetDocumentVersionSearchInfoRow struct {
+	UUID    uuid.UUID
+	Version int64
+	Time    pgtype.Multirange[pgtype.Range[pgtype.Timestamptz]]
+	Labels  []string
+}
+
+func (q *Queries) BulkGetDocumentVersionSearchInfo(ctx context.Context, arg BulkGetDocumentVersionSearchInfoParams) ([]BulkGetDocumentVersionSearchInfoRow, error) {
+	rows, err := q.db.Query(ctx, bulkGetDocumentVersionSearchInfo, arg.Uuids, arg.Versions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BulkGetDocumentVersionSearchInfoRow
+	for rows.Next() {
+		var i BulkGetDocumentVersionSearchInfoRow
+		if err := rows.Scan(
+			&i.UUID,
+			&i.Version,
+			&i.Time,
+			&i.Labels,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bulkGetFullDocumentHeads = `-- name: BulkGetFullDocumentHeads :many
 SELECT s.uuid, s.name, s.id, s.version, s.created, s.creator_uri, s.meta,
        s.archived, s.signature, s.meta_doc_version, h.language
@@ -4729,14 +4777,20 @@ WHERE h.type = $1::text
       AND h.uuid >= $3
       AND h.version > 0
       AND d.system_state IS NULL
+      AND (COALESCE(cardinality($4::text[]), 0) = 0
+           OR EXISTS (
+              SELECT 1 FROM document_version AS v
+              WHERE v.uuid = h.uuid AND v.version = h.version
+                    AND v.labels @> $4))
 ORDER BY h.uuid
-LIMIT $4::bigint
+LIMIT $5::bigint
 `
 
 type ListDocumentsByStatusParams struct {
 	Type     string
 	Status   string
 	FromUuid uuid.UUID
+	Labels   []string
 	RowLimit int64
 }
 
@@ -4746,11 +4800,14 @@ type ListDocumentsByStatusRow struct {
 	CurrentVersion int64
 }
 
+// The labels of a status selector are those of the version that the head
+// points at, not those of the current version.
 func (q *Queries) ListDocumentsByStatus(ctx context.Context, arg ListDocumentsByStatusParams) ([]ListDocumentsByStatusRow, error) {
 	rows, err := q.db.Query(ctx, listDocumentsByStatus,
 		arg.Type,
 		arg.Status,
 		arg.FromUuid,
+		arg.Labels,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -4777,13 +4834,16 @@ FROM document AS d
 WHERE d.type = $1
       AND d.uuid >= $2
       AND d.system_state IS NULL
+      AND (COALESCE(cardinality($3::text[]), 0) = 0
+           OR d.labels @> $3)
 ORDER BY d.uuid
-LIMIT $3::bigint
+LIMIT $4::bigint
 `
 
 type ListDocumentsByTypeParams struct {
 	Type     string
 	FromUuid uuid.UUID
+	Labels   []string
 	RowLimit int64
 }
 
@@ -4793,7 +4853,12 @@ type ListDocumentsByTypeRow struct {
 }
 
 func (q *Queries) ListDocumentsByType(ctx context.Context, arg ListDocumentsByTypeParams) ([]ListDocumentsByTypeRow, error) {
-	rows, err := q.db.Query(ctx, listDocumentsByType, arg.Type, arg.FromUuid, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listDocumentsByType,
+		arg.Type,
+		arg.FromUuid,
+		arg.Labels,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -42,7 +42,7 @@ but does not add archiving or eventlog-building capacity.
 | Archiver: eventlog batch archiver | `eventlog-batch-archiver` | `!--no-archiver` | |
 | Archiver: generation archiver | `generation-archiver` | `!--no-archiver` | |
 | SSE server | — | `!--no-sse` | Per-instance replay buffer. |
-| Document stream fan-out | — | `!--no-websocket` | Created by the socket handler; per-instance replay buffer. |
+| Document stream fan-out | — | always | Feeds the websocket and `EvaluateSets`; per-instance replay buffer. |
 | API server (HTTP, and TLS when a cert is configured) | — | always | |
 
 Three of those distinctions are load-bearing:
@@ -228,6 +228,7 @@ None of them can hold the others back.
  eventlog ──┬──▶ SSE            per-instance, 200-event replay buffer, /sse
             ├──▶ DocumentStream per-instance, --eventlog-buffer-size buffer,
             │                   enriched with document + meta, /websocket/:token
+            │                   and Documents.EvaluateSets
             └──▶ EventForwarder single-leader (`forwarder` lock), position in
                                 the `eventsink` table, AWS EventBridge
 ```
@@ -238,15 +239,28 @@ None of them can hold the others back.
   and `<event>.<type>`; clients resume with `Last-Event-ID`. An event whose
   JSON marshalling fails is skipped and never retried — the position advances
   past it.
-* **DocumentStream** (`repository/document_stream.go`) is the enriching
-  fan-out behind the websocket API. For each batch of events it bulk-loads the
-  *latest* version of every referenced document plus its meta, so a subscriber
-  gets the event and the document in one item. Events with
-  `system_state = restoring` are dropped here, so websocket subscribers never
-  see restore traffic. `SubscribeFrom` delivers the buffered replay
-  synchronously under the emit lock before registering the live handler, which
-  is what lets the replay be exempt from rate limiting without a subscriber
-  ever seeing a live event interleaved with its catch-up.
+* **DocumentStream** (`repository/document_stream.go`) is the enriching fan-out
+  behind the websocket API. For each batch of events it bulk-loads the *latest*
+  version of every referenced document plus its meta, so a subscriber gets the
+  event and the document in one item. Events with `system_state = restoring` are
+  dropped here, so websocket subscribers never see restore traffic; the stream's
+  position still moves past them. It starts at the eventlog head read at
+  startup, reads 50 events at a time, and after a full batch reads again at once
+  rather than waiting for the next notification. In v1.12.1 and earlier the
+  position only moved with the events it emitted, so a batch of nothing but
+  restore events was read again on every notification and stopped the stream for
+  good, and a burst left it behind until the next write. `SubscribeFrom`
+  delivers the buffered replay synchronously under the emit lock before
+  registering the live handler, which is what lets the replay be exempt from
+  rate limiting without a subscriber ever seeing a live event interleaved with
+  its catch-up.
+* **The buffer tracks its floor**: the ID of the last event it evicted, or the
+  position it started at. A reader after event X is served from the buffer
+  exactly when X is at or above the floor. In v1.12.1 and earlier the check
+  compared with the oldest buffered item, which refused a resume across a
+  dropped restore event, and an empty buffer accepted any position, so a
+  websocket resume against a newly started replica silently skipped the events
+  before its start.
 * **EventForwarder** (`sinks/eventsink.go`) reads through the public
   `Documents.Eventlog` RPC with an internal `doc_read_all eventlog_read`
   identity, enriches each `document` and `status` event with the document body,
@@ -669,6 +683,48 @@ The method takes the read scopes `BulkGet` does and checks per-document read
 access the same way: callers without `doc_read_all` or `doc_admin` get
 `BulkCheckPermissions` run on each batch of listed rows, and documents they
 cannot read are skipped. See [permissions.md](permissions.md#documents).
+
+### Persistent document sets
+
+`Documents.EvaluateSets` lets a caller maintain document sets without the
+repository holding any state for them: elephant-collab keeps shared sets in
+Redis and follows the eventlog for all of them with one long poll. Each call
+carries the full specs — type, labels, optional status, timespan, subset,
+principal and the ID of the last event evaluated for it — and is answered with
+the events after the lowest `after`, a match or no-match verdict per spec for
+every event of its type after its own `after`, and the position reached. A
+match carries the member version and its subset.
+
+A spec's snapshot is `ListDocuments` with the same type, status and labels,
+listed as the principal: read the eventlog head, list, and evaluate from the
+head.
+
+* **Events come from the document stream's buffer, or the eventlog below its
+  floor.** The fallback reads one batch with `GetEventlog` and enriches it the
+  way the stream does, with shared code, so a newly started replica or a
+  caller that fell behind is served rather than sent to resnapshot, and there
+  is no out-of-range answer. A caller at or ahead of the stream's position
+  waits on the stream, up to 30 seconds, and gets an empty answer with its own
+  position back when the wait runs out. A batch is at most 100 events.
+* **Membership.** A delete is a no-match. Otherwise the document must be
+  readable by the principal alone, checked with one `BulkCheckPermissions` per
+  principal per call, and match the labels and timespan. Without a status the
+  member is the current version the stream item carries, with the event's
+  labels and timespans. With a status the member is the version the head
+  points at, and its labels, timespans and subset are that version's, loaded
+  with `BulkGetDocumentVersionSearchInfo` and `BulkGetDocuments`; a missing or
+  unpublished head is a no-match. Each subset is extracted once per document
+  version however many specs share it.
+* **`require_bounded`** fails a spec whose type is not a bounded collection
+  with a per-spec `failed_precondition`, without failing the others in the
+  call. `ListDocuments` takes the same flag and fails the whole request.
+
+`ListDocuments` gained what the snapshot needs: `labels` on the `{type}` and
+`{type, status}` selectors — for a status the labels of the head's version,
+from `document_version`, so the listing agrees with `EvaluateSets` — and
+`principal`, which lists as that grantee with the ACL bypass of `doc_read_all`
+and `doc_admin` turned off. Labels with a checkpoint selector are
+`invalid_argument`.
 
 ## The RPC API and scopes
 

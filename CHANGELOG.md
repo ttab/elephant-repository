@@ -6,6 +6,22 @@ detail.
 
 ## [Unreleased]
 
+**New scope (`docset_evaluate`):** the new `Documents.EvaluateSets`, and
+`ListDocuments` with the new `principal` field, require `docset_evaluate`.
+Every principal named must be the caller's own subject or one of its units,
+unless the caller also has `doc_read_all` or `doc_admin`. The access check is
+then the principal's, and `doc_read_all` and `doc_admin` no longer bypass it.
+The scope has to exist in Keycloak and be granted to elephant-collab before
+collab can use persistent document sets. See
+[evaluating as a principal](docs/permissions.md#evaluating-as-a-principal).
+
+**Behaviour change (websocket eventlog resume):** a resume from a position
+whose following events have left the document stream's buffer is now refused
+with `eventlog_resume_oob` on a newly started replica too. An empty buffer used
+to accept any position, so a client resuming against a replica that had just
+started silently skipped the events from before its start. A resume across a
+restore event, which the buffer never holds, is no longer refused.
+
 **Behaviour change:** a document set now follows the subscriber's read access
 to included documents. Losing access to an included document sends it as
 removed, and regaining access sends it again in an inclusion batch with its
@@ -17,12 +33,29 @@ document to the set, which a set document regaining access now does.
 
 Changes:
 
+- `Documents.EvaluateSets` evaluates the eventlog against document set specs
+  for persistent document sets: each spec's type, labels, optional status,
+  timespan, subset and principal, from its own `after`. Events below the
+  document stream buffer come from the eventlog, so a caller is never told it
+  is out of range. See
+  [persistent document sets](docs/architecture.md#persistent-document-sets).
+- `ListDocuments` takes `labels` on `{type}` and `{type, status}` selectors (for
+  a status, the labels of the version the head points at), `principal` to list
+  as another grantee, and `require_bounded` to refuse a type that is not a
+  bounded collection.
+- The document stream no longer stops for good on a batch of 50 events that
+  are all from a restore, which it used to read again on every notification,
+  stopping websocket document sets and eventlog subscriptions on every
+  replica. It also catches up after a burst of writes rather than waiting for
+  the next write.
 - A document set no longer sends updates about an included document to a
   subscriber who may not read it. Only the inclusion batch that first
   announced an included document was access-checked, so new versions of an
   unreadable included document went out with full meta and document, and its
   status, workflow and ACL events went out too, as did those of a document the
   subscriber had lost access to.
+- Dependency upgrades: elephant-api to v0.35.1 (`EvaluateSets` and the
+  `ListDocuments` principal options).
 
 ## [v1.12.1] - 2026-11-30
 

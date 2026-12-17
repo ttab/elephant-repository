@@ -182,9 +182,13 @@ FROM document AS d
 WHERE d.type = @type
       AND d.uuid >= @from_uuid
       AND d.system_state IS NULL
+      AND (COALESCE(cardinality(@labels::text[]), 0) = 0
+           OR d.labels @> @labels)
 ORDER BY d.uuid
 LIMIT sqlc.arg(row_limit)::bigint;
 
+-- The labels of a status selector are those of the version that the head
+-- points at, not those of the current version.
 -- name: ListDocumentsByStatus :many
 SELECT h.uuid, h.version::bigint AS status_version, d.current_version
 FROM status_heads AS h
@@ -194,6 +198,11 @@ WHERE h.type = @type::text
       AND h.uuid >= @from_uuid
       AND h.version > 0
       AND d.system_state IS NULL
+      AND (COALESCE(cardinality(@labels::text[]), 0) = 0
+           OR EXISTS (
+              SELECT 1 FROM document_version AS v
+              WHERE v.uuid = h.uuid AND v.version = h.version
+                    AND v.labels @> @labels))
 ORDER BY h.uuid
 LIMIT sqlc.arg(row_limit)::bigint;
 
@@ -355,6 +364,16 @@ WHERE uuid = @uuid;
 SELECT time, labels
 FROM document_version
 WHERE uuid = @uuid AND version = @version;
+
+-- name: BulkGetDocumentVersionSearchInfo :many
+WITH refs AS (
+     SELECT unnest(@uuids::uuid[]) AS uuid,
+            unnest(@versions::bigint[]) AS version
+)
+SELECT v.uuid, v.version, v.time, v.labels
+FROM refs AS r
+     INNER JOIN document_version AS v ON
+           v.uuid = r.uuid AND v.version = r.version;
 
 
 -- name: UpdateDocumentTime :exec

@@ -205,7 +205,7 @@ to the bouncer pool.`,
 			&cli.IntFlag{
 				Name:    "eventlog-buffer-size",
 				Value:   repository.DefaultEventlogBufferSize,
-				Usage:   "Number of recent eventlog events buffered for socket resume",
+				Usage:   "Number of recent eventlog events buffered for socket resume and EvaluateSets",
 				Sources: cli.EnvVars("EVENTLOG_BUFFER_SIZE"),
 			},
 			&cli.IntFlag{
@@ -445,6 +445,14 @@ func runServer(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("ensure socket key: %w", err)
 	}
 
+	// The document stream feeds both the websocket and EvaluateSets.
+	docStream, err := repository.NewDocumentStream(
+		grace.CancelOnQuit(ctx), logger, prometheus.DefaultRegisterer,
+		store, eventlogBufSize)
+	if err != nil {
+		return fmt.Errorf("create document stream: %w", err)
+	}
+
 	docService, err := repository.NewDocumentsService(
 		store,
 		repository.NewSchedulePGStore(dbpool),
@@ -456,6 +464,7 @@ func runServer(ctx context.Context, c *cli.Command) error {
 		docCache,
 		socketKey,
 		prometheus.DefaultRegisterer,
+		repository.WithDocumentStream(docStream),
 	)
 	if err != nil {
 		return fmt.Errorf("create documents service: %w", err)
@@ -645,11 +654,10 @@ func runServer(ctx context.Context, c *cli.Command) error {
 		socket, err := repository.NewSocketHandler(
 			grace.CancelOnQuit(ctx), logger, prometheus.DefaultRegisterer,
 			store, docCache, auth.AuthParser, &socketKey.PublicKey,
-			corsHosts,
+			corsHosts, docStream,
 			repository.EventlogStreamConfig{
-				BufferSize: eventlogBufSize,
-				Rate:       rate.Limit(eventlogRate),
-				Burst:      eventlogBurst,
+				Rate:  rate.Limit(eventlogRate),
+				Burst: eventlogBurst,
 			},
 		)
 		if err != nil {

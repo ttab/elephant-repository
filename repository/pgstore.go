@@ -957,12 +957,59 @@ func (s *PGDocStore) BulkGetDocuments(
 	return result, nil
 }
 
+// VersionSearchInfo is the timespans and labels of a document version.
+type VersionSearchInfo struct {
+	UUID      uuid.UUID
+	Version   int64
+	Timespans []Timespan
+	Labels    []string
+}
+
+// BulkGetVersionSearchInfo implements DocStore.
+func (s *PGDocStore) BulkGetVersionSearchInfo(
+	ctx context.Context, refs []BulkGetReference,
+) ([]VersionSearchInfo, error) {
+	ids := make([]uuid.UUID, len(refs))
+	versions := make([]int64, len(refs))
+
+	for i, ref := range refs {
+		ids[i] = ref.UUID
+		versions[i] = ref.Version
+	}
+
+	rows, err := s.reader.BulkGetDocumentVersionSearchInfo(ctx,
+		postgres.BulkGetDocumentVersionSearchInfoParams{
+			Uuids:    ids,
+			Versions: versions,
+		})
+	if err != nil {
+		return nil, fmt.Errorf("load version search info: %w", err)
+	}
+
+	res := make([]VersionSearchInfo, len(rows))
+
+	for i, r := range rows {
+		res[i] = VersionSearchInfo{
+			UUID:    r.UUID,
+			Version: r.Version,
+			Timespans: NormaliseTimespans(
+				TimestampRangesToTimespans(r.Time), time.UTC),
+			Labels: r.Labels,
+		}
+	}
+
+	return res, nil
+}
+
 // DocumentListSelector selects the documents to list. Status and Checkpoint
 // are mutually exclusive.
 type DocumentListSelector struct {
 	Type       string
 	Status     string
 	Checkpoint string
+	// Labels that the documents must all carry. For a status selector
+	// they are the labels of the version the head points at.
+	Labels []string
 }
 
 type ListDocumentsQuery struct {
@@ -993,6 +1040,7 @@ func (s *PGDocStore) ListDocuments(
 				Type:     sel.Type,
 				Status:   sel.Status,
 				FromUuid: q.From,
+				Labels:   sel.Labels,
 				RowLimit: q.Limit,
 			})
 		if err != nil {
@@ -1046,6 +1094,7 @@ func (s *PGDocStore) ListDocuments(
 			postgres.ListDocumentsByTypeParams{
 				Type:     sel.Type,
 				FromUuid: q.From,
+				Labels:   sel.Labels,
 				RowLimit: q.Limit,
 			})
 		if err != nil {

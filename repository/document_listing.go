@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -138,12 +139,35 @@ func nextUUID(id uuid.UUID) (uuid.UUID, bool) {
 func (a *DocumentsService) ListDocuments(
 	ctx context.Context, req *repository.ListDocumentsRequest,
 ) (*repository.ListDocumentsResponse, error) {
-	auth, err := RequireAnyScope(ctx,
-		ScopeDocumentRead, ScopeDocumentReadAll,
-		ScopeDocumentAdmin,
-	)
+	scopes := []string{
+		ScopeDocumentRead, ScopeDocumentReadAll, ScopeDocumentAdmin,
+	}
+
+	// Listing as a principal is for building document sets on the
+	// principal's behalf, which docset_evaluate grants.
+	if req.Principal != "" {
+		scopes = []string{ScopeDocumentSetEvaluate}
+	}
+
+	auth, err := RequireAnyScope(ctx, scopes...)
 	if err != nil {
 		return nil, err
+	}
+
+	identity := append([]string{auth.Claims.Subject}, auth.Claims.Units...)
+	aclBypass := auth.Claims.HasAnyScope(
+		ScopeDocumentReadAll, ScopeDocumentAdmin)
+
+	if req.Principal != "" {
+		err := authorizePrincipal(auth, "principal", req.Principal)
+		if err != nil {
+			return nil, err
+		}
+
+		// The listing is the principal's view, so the caller's own
+		// scopes don't bypass the ACL.
+		identity = []string{req.Principal}
+		aclBypass = false
 	}
 
 	if len(req.Selectors) == 0 {
@@ -176,6 +200,16 @@ func (a *DocumentsService) ListDocuments(
 		}
 
 		selectors[i] = sel
+	}
+
+	if req.RequireBounded {
+		for i, sel := range selectors {
+			err := a.requireBounded(ctx, sel.Type)
+			if err != nil {
+				return nil, rpc.WithMeta(err, "selector",
+					strconv.Itoa(i))
+			}
+		}
 	}
 
 	limit := req.Limit
@@ -217,10 +251,8 @@ func (a *DocumentsService) ListDocuments(
 		current:    current,
 		limit:      limit,
 		extractors: extractors,
-		aclBypass: auth.Claims.HasAnyScope(
-			ScopeDocumentReadAll, ScopeDocumentAdmin),
-		identity: append([]string{auth.Claims.Subject},
-			auth.Claims.Units...),
+		aclBypass:  aclBypass,
+		identity:   identity,
 	}
 
 	err = page.Fill(ctx, cursor)
@@ -270,6 +302,26 @@ func (a *DocumentsService) listSelectorFromRPC(
 			"status and workflow_checkpoint cannot be combined")
 	}
 
+	if len(s.Labels) > 0 && s.WorkflowCheckpoint != "" {
+		return DocumentListSelector{}, rpc.InvalidArgument(
+			fmt.Sprintf("selectors.%d", idx),
+			"labels and workflow_checkpoint cannot be combined")
+	}
+
+	labels := slices.Clone(s.Labels)
+
+	slices.Sort(labels)
+
+	labels = slices.Compact(labels)
+
+	for i, l := range labels {
+		if l == "" {
+			return DocumentListSelector{}, rpc.InvalidArgument(
+				field(fmt.Sprintf("labels.%d", i)),
+				"a label cannot be empty")
+		}
+	}
+
 	// A negative checkpoint has no status head of its own, and so no
 	// version to select.
 	if s.WorkflowCheckpoint != "" && !current {
@@ -289,7 +341,26 @@ func (a *DocumentsService) listSelectorFromRPC(
 		Type:       s.Type,
 		Status:     s.Status,
 		Checkpoint: s.WorkflowCheckpoint,
+		Labels:     labels,
 	}, nil
+}
+
+// requireBounded fails with failed_precondition if the document type isn't
+// configured as a bounded collection.
+func (a *DocumentsService) requireBounded(
+	ctx context.Context, docType string,
+) error {
+	conf, _, err := a.docTypes.GetConfiguration(ctx, docType)
+	if err != nil {
+		return rpc.Internalf("get type configuration: %w", err)
+	}
+
+	if !conf.BoundedCollection {
+		return rpc.FailedPreconditionf(
+			"%q is not a bounded collection type", docType)
+	}
+
+	return nil
 }
 
 // addListMeta adds the document meta to the items, ids holds the document

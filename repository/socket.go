@@ -45,6 +45,8 @@ const (
 
 // Default eventlog stream configuration values, shared between the CLI flags
 // and EventlogStreamConfig.withDefaults so the defaults live in one place.
+// DefaultEventlogBufferSize is the default size of the document stream's
+// buffer, which the websocket resumes from.
 const (
 	DefaultEventlogBufferSize  = 500
 	DefaultEventlogStreamBurst = 70
@@ -53,9 +55,6 @@ const (
 
 // EventlogStreamConfig configures eventlog subscriptions over the websocket.
 type EventlogStreamConfig struct {
-	// BufferSize is the number of recent events buffered for socket resume,
-	// forwarded to the document stream. Defaults to DefaultEventlogBufferSize.
-	BufferSize int
 	// Rate is the per-subscription event rate limit. Defaults to
 	// DefaultEventlogStreamRate.
 	Rate rate.Limit
@@ -65,10 +64,6 @@ type EventlogStreamConfig struct {
 }
 
 func (c EventlogStreamConfig) withDefaults() EventlogStreamConfig {
-	if c.BufferSize == 0 {
-		c.BufferSize = DefaultEventlogBufferSize
-	}
-
 	if c.Rate == 0 {
 		c.Rate = DefaultEventlogStreamRate
 	}
@@ -89,17 +84,10 @@ func NewSocketHandler(
 	auth elephantine.AuthInfoParser,
 	socketKey *ecdsa.PublicKey,
 	corsHosts []string,
+	docStream *DocumentStream,
 	eventlog EventlogStreamConfig,
 ) (*SocketHandler, error) {
 	eventlog = eventlog.withDefaults()
-
-	// A zero BufferSize has been defaulted above; an explicitly negative value
-	// is a misconfiguration that NewDocumentStream rejects.
-	docStream, err := NewDocumentStream(
-		ctx, logger, metricsRegisterer, store, eventlog.BufferSize)
-	if err != nil {
-		return nil, fmt.Errorf("create document stream: %w", err)
-	}
 
 	rateLimiterCache := sturdyc.New[*rate.Limiter](
 		5000, 1,
@@ -802,7 +790,7 @@ func (s *SocketSession) handleGetEventlog(
 	}
 
 	if req.After != nil {
-		ok := s.stream.SubscribeFrom(handleCtx, *req.After+1,
+		ok := s.stream.SubscribeFrom(handleCtx, *req.After,
 			handle.handleReplayItems, handle.handleLiveItems)
 		if !ok {
 			handleCancel()

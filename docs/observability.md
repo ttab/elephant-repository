@@ -198,12 +198,14 @@ Only present when a sink is configured and `--no-eventsink` is not set.
   so the event is dropped. Sustained growth for any other reason deserves
   investigation.
 
-## Document stream (websocket fan-out)
+## Document stream (websocket and EvaluateSets fan-out)
 
-Only present when `--no-websocket` is not set.
+Present on every instance: the stream feeds `Documents.EvaluateSets` as well as
+the websocket.
 
-* `repository_docstream_position` — the eventlog ID fanned out to websocket
-  subscribers. Per-instance, and independent of every other consumer's
+* `repository_docstream_position` — the eventlog ID the stream has read, and
+  fanned out to websocket subscribers. Restore events move it although they
+  are not fanned out. Per-instance, and independent of every other consumer's
   position. A position that stops advancing on one instance while others
   advance means that instance's subscribers have gone quiet — and they will not
   notice, because a stalled stream looks exactly like an idle repository from
@@ -268,6 +270,25 @@ the `rpc_*` series like every other method.
   cap. Routine for listings of large documents; a high rate relative to the
   `ListDocuments` call rate means clients ask for more than fits in a page,
   and would be better served by `subset` or a smaller `limit`.
+
+## Persistent document set evaluation
+
+`Documents.EvaluateSets`, which elephant-collab long-polls to keep its
+persistent document sets; the call rate and errors are in the `rpc_*` series.
+
+* `repository_evaluate_sets_calls_total{source}` — calls by where their events
+  came from: `buffer`, `eventlog` when the caller was below the document
+  stream buffer's floor, or `none` when the wait ran out. `eventlog` is
+  expected for a while after a replica starts, as its buffer starts empty. A
+  steady share of `eventlog` outside deploys means the follower is falling
+  behind or `--eventlog-buffer-size` is too small, and costs eventlog reads
+  that the buffer would have saved.
+* `repository_evaluate_sets_verdicts_total{result}` — verdicts given, `match`
+  or `no_match`. Its rate is the evaluation work persistent sets put on the
+  repository: events times the specs for their type.
+* `repository_evaluate_sets_refused_specs_total` — specs failed by
+  `require_bounded`. Each is a persistent document set that stopped following
+  because its type is no longer configured as a bounded collection.
 
 ## RPC metrics on two stacks
 
