@@ -54,8 +54,12 @@ Changes:
   unreadable included document went out with full meta and document, and its
   status, workflow and ACL events went out too, as did those of a document the
   subscriber had lost access to.
-- Dependency upgrades: elephant-api to v0.35.1 (`EvaluateSets` and the
-  `ListDocuments` principal options).
+- Dependency upgrades: Go to 1.27.5 and Alpine to 3.25 in the image,
+  elephant-api to v0.35.2 (`EvaluateSets` and the `ListDocuments` principal
+  options), elephantine to v0.34.0, revisorschemas to v1.7.2, eleconf to
+  v1.3.0, minio-go to v7.4.1, klauspost/compress to v1.21.0 (fixing a zstd
+  decoder panic advisory), the AWS SDK suite, OpenTelemetry, and
+  golangci-lint to v2.16 in CI.
 
 ## [v1.12.1] - 2026-11-30
 
