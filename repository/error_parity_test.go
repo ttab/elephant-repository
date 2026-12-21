@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -207,6 +208,125 @@ func TestIntegrationErrorParity(t *testing.T) {
 			"report when the lock expires")
 		test.Equalf(t, false, meta["lock_exclusivity"] == "",
 			"report the lock exclusivity")
+	})
+
+	t.Run("update of a locked document", func(t *testing.T) {
+		docUUID := "7d6c5b4a-3e2f-4a1b-9c0d-8e7f6a5b4c3d"
+
+		doc := baseDocument(docUUID,
+			"article://test/error-parity-locked-update")
+
+		_, err := twirpClient.Update(ctx, &repository.UpdateRequest{
+			Uuid:     docUUID,
+			Document: doc,
+		})
+		test.Mustf(t, err, "create the document")
+
+		_, err = twirpClient.Lock(ctx, &repository.LockRequest{
+			Uuid:    docUUID,
+			Ttl:     500,
+			App:     "holder-app",
+			Comment: "while editing",
+		})
+		test.Mustf(t, err, "take the lock")
+
+		parityLocked := func(
+			t *testing.T, call func(client repository.Documents) error,
+		) map[string]string {
+			t.Helper()
+
+			// elephant-everysport matches on this text, from the time
+			// a locked update was answered with internal.
+			for _, client := range []repository.Documents{
+				twirpClient, connectClient,
+			} {
+				err := call(client)
+				test.Equalf(t, true,
+					strings.Contains(err.Error(), "document locked"),
+					"say \"document locked\" in the message: %v", err)
+			}
+
+			return parity(t, connect.CodeFailedPrecondition, call)
+		}
+
+		checkMeta := func(t *testing.T, meta map[string]string) {
+			t.Helper()
+
+			test.Equalf(t, writeClaims.Subject,
+				meta["lock_holder_sub"],
+				"identify the lock holder")
+			test.Equalf(t, "holder-app", meta["lock_app"],
+				"name the holding application")
+			test.Equalf(t, "while editing", meta["lock_comment"],
+				"pass on the lock comment")
+			test.Equalf(t, false, meta["lock_expires"] == "",
+				"report when the lock expires")
+			test.Equalf(t, "document", meta["lock_exclusivity"],
+				"report the lock exclusivity")
+		}
+
+		t.Run("Update", func(t *testing.T) {
+			meta := parityLocked(t,
+				func(client repository.Documents) error {
+					_, err := client.Update(ctx,
+						&repository.UpdateRequest{
+							Uuid:     docUUID,
+							Document: doc,
+						})
+
+					return err
+				})
+
+			checkMeta(t, meta)
+		})
+
+		t.Run("BulkUpdate", func(t *testing.T) {
+			meta := parityLocked(t,
+				func(client repository.Documents) error {
+					_, err := client.BulkUpdate(ctx,
+						&repository.BulkUpdateRequest{
+							Updates: []*repository.UpdateRequest{
+								{
+									Uuid:     docUUID,
+									Document: doc,
+								},
+							},
+						})
+
+					return err
+				})
+
+			checkMeta(t, meta)
+		})
+
+		t.Run("stale token", func(t *testing.T) {
+			staleUUID := "8e7d6c5b-4f3a-4b2c-8d1e-9f8a7b6c5d4e"
+
+			_, err := twirpClient.Update(ctx, &repository.UpdateRequest{
+				Uuid: staleUUID,
+				Document: baseDocument(staleUUID,
+					"article://test/error-parity-stale-token"),
+			})
+			test.Mustf(t, err, "create the unlocked document")
+
+			meta := parityLocked(t,
+				func(client repository.Documents) error {
+					_, err := client.Update(ctx,
+						&repository.UpdateRequest{
+							Uuid: staleUUID,
+							Document: baseDocument(staleUUID,
+								"article://test/error-parity-stale-token"),
+							LockToken: "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d",
+						})
+
+					return err
+				})
+
+			for k := range meta {
+				test.Equalf(t, false, strings.HasPrefix(k, "lock_"),
+					"describe no lock holder when there is no lock, got %q", k)
+			}
+		})
 	})
 
 	t.Run("failed precondition", func(t *testing.T) {

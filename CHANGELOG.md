@@ -4,6 +4,18 @@ All notable changes to this project after v1.0.0 are documented here. The
 entries below are derived from release tags; see the linked PRs for full
 detail.
 
+## [v1.13.1] - Unreleased
+
+**Behaviour change (locked document updates):** `Documents.Update` and
+`BulkUpdate` refused by a document lock now answer `failed_precondition`
+rather than `internal`, with the same `lock_holder_sub`, `lock_app`,
+`lock_comment`, `lock_expires` and `lock_exclusivity` metadata as a conflict on
+`Lock`. The HTTP status goes from 500 to 412 on Twirp and 400 on Connect. A
+caller matching on `internal` for a locked document has to match on
+`failed_precondition` instead; the message still contains "document locked". A
+lock token refused because the lock has expired gets no `lock_*` metadata.
+See [document locks](docs/architecture.md#document-locks).
+
 ## [v1.13.0] - 2026-12-18
 
 **New scope (`docset_evaluate`):** the new `Documents.EvaluateSets`, and
