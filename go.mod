@@ -28,7 +28,7 @@ require (
 	github.com/ttab/elephant-api v0.35.2
 	github.com/ttab/elephantine v0.34.0
 	github.com/ttab/langos v0.1.1
-	github.com/ttab/mage v0.17.1
+	github.com/ttab/mage v0.17.2
 	github.com/ttab/newsdoc v1.1.0
 	github.com/ttab/revisor v1.0.3
 	github.com/ttab/revisorschemas v1.7.2
