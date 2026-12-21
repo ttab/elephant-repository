@@ -392,7 +392,7 @@ func (s *PGDocStore) Delete(
 
 	lock := checkLock(mainInfo.Lock, req.LockToken, lockOps{document: true})
 	if lock == lockCheckDenied {
-		return StoreErrorf(ErrCodeDocumentLock, "document locked")
+		return lockDeniedError(mainInfo.Lock)
 	}
 
 	var (
@@ -2098,6 +2098,18 @@ func checkLock(
 	return lockCheckAllowed
 }
 
+// lockDeniedError returns the error for a write that checkLock refused. A
+// token presented for a document that has no lock, because the lock expired
+// or never existed, is refused too, and then there is no holder to report.
+func lockDeniedError(lock Lock) error {
+	if lock.Token == "" {
+		return StoreErrorf(ErrCodeDocumentLock,
+			"document locked: the lock token is not valid, the lock may have expired")
+	}
+
+	return newLockConflictError(lock)
+}
+
 type checkLockResult int
 
 const (
@@ -2261,7 +2273,7 @@ func (s *PGDocStore) Update(
 			acl:    len(state.Request.ACL) > 0,
 		})
 		if lock == lockCheckDenied {
-			return nil, StoreErrorf(ErrCodeDocumentLock, "document locked")
+			return nil, lockDeniedError(info.Lock)
 		}
 	}
 
@@ -3879,13 +3891,7 @@ func (s *PGDocStore) Lock(ctx context.Context, req LockRequest) (LockResult, err
 		}
 
 		if info.Lock.Token != "" {
-			return &LockConflictError{
-				StoreError: StoreError{
-					code: ErrCodeDocumentLock,
-					msg:  "document locked",
-				},
-				Holder: info.Lock,
-			}
+			return newLockConflictError(info.Lock)
 		}
 
 		err = q.DeleteExpiredDocumentLock(ctx, postgres.DeleteExpiredDocumentLockParams{

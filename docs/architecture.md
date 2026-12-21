@@ -586,6 +586,12 @@ expiry and exclusivity as error metadata (`lock_holder_sub`, `lock_app`,
 "locked by someone else", so a client can tell "I already hold this" from a
 real conflict.
 
+An `Update` or `BulkUpdate` refused by a lock answers `failed_precondition`
+with the same metadata, and a message containing "document locked". Before
+v1.13.1 it answered `internal` with no metadata. A refused lock token on a
+document that holds no lock, typically because the lock expired, answers
+`failed_precondition` without the `lock_*` keys, since there is no holder.
+
 ### Uploads and attachments
 
 `Documents.CreateUpload` returns an upload ID and a presigned S3 PUT URL (15

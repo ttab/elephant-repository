@@ -1911,7 +1911,7 @@ func (a *DocumentsService) Get(
 		case IsStoreErrorCode(err, ErrCodeBadRequest):
 			return nil, rpc.Errorf(connect.CodeInvalidArgument, "%w", err)
 		case IsStoreErrorCode(err, ErrCodeDocumentLock):
-			return nil, lockConflictError(err)
+			return nil, lockConflictError(err, "the document is locked")
 		case err != nil:
 			return nil, rpc.Internalf("could not obtain lock: %w", err)
 		}
@@ -2457,6 +2457,16 @@ func rpcErrorFromDocumentUpdateError(err error) error {
 		return rpc.FailedPreconditionf("%w", err)
 	case IsStoreErrorCode(err, ErrCodeDuplicateURI):
 		return rpc.AlreadyExists(err.Error())
+	case IsStoreErrorCode(err, ErrCodeDocumentLock):
+		// Callers have matched on the text "document locked" from the
+		// time this was answered with internal, so keep it.
+		var conflict *LockConflictError
+		if !errors.As(err, &conflict) {
+			// A stale token: there is no holder to describe.
+			return rpc.FailedPreconditionf("%w", err)
+		}
+
+		return lockConflictError(err, "document locked")
 	case err != nil:
 		return rpc.Internalf(
 			"failed to update document: %w", err)
@@ -3066,7 +3076,7 @@ func (a *DocumentsService) Lock(
 	case IsStoreErrorCode(err, ErrCodeBadRequest):
 		return nil, rpc.Errorf(connect.CodeInvalidArgument, "%w", err)
 	case IsStoreErrorCode(err, ErrCodeDocumentLock):
-		return nil, lockConflictError(err)
+		return nil, lockConflictError(err, "the document is locked")
 	case err != nil:
 		return nil, rpc.Internalf("could not obtain lock: %w", err)
 	}
@@ -3078,17 +3088,17 @@ func (a *DocumentsService) Lock(
 }
 
 // lockConflictError wraps a LockConflictError as a failed precondition error
-// with metadata describing the existing lock's holder. Clients compare
-// lock_holder_sub against their own subject to distinguish "I already hold
-// this" from "held by someone else".
-func lockConflictError(err error) error {
+// with the message msg and metadata describing the existing lock's holder.
+// Clients compare lock_holder_sub against their own subject to distinguish "I
+// already hold this" from "held by someone else".
+func lockConflictError(err error, msg string) error {
 	var conflict *LockConflictError
 	if !errors.As(err, &conflict) {
-		return rpc.FailedPreconditionf("the document is locked")
+		return rpc.FailedPreconditionf("%s", msg)
 	}
 
 	lErr := rpc.WithMeta(
-		rpc.FailedPreconditionf("the document is locked"),
+		rpc.FailedPreconditionf("%s", msg),
 		"lock_holder_sub", conflict.Holder.URI)
 
 	if conflict.Holder.App != "" {

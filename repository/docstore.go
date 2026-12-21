@@ -643,8 +643,9 @@ type LockResult struct {
 }
 
 // LockConflictError is returned by Lock when the document is already
-// locked. It carries the existing lock's holder info so handlers can
-// surface useful diagnostics — typically as twirp error metadata.
+// locked, and by Update and Delete when the lock refuses the write. It
+// carries the existing lock's holder info so handlers can surface useful
+// diagnostics — typically as error metadata.
 //
 // Embeds StoreError so IsStoreErrorCode(err, ErrCodeDocumentLock)
 // continues to work.
@@ -657,6 +658,18 @@ type LockConflictError struct {
 // to it when callers ask for a StoreError specifically.
 func (e *LockConflictError) Unwrap() error {
 	return e.StoreError
+}
+
+// newLockConflictError returns a "document locked" LockConflictError for the
+// lock held by holder.
+func newLockConflictError(holder Lock) *LockConflictError {
+	return &LockConflictError{
+		StoreError: StoreError{
+			code: ErrCodeDocumentLock,
+			msg:  "document locked",
+		},
+		Holder: holder,
+	}
 }
 
 type UpdateLockRequest struct {
