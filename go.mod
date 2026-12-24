@@ -29,9 +29,9 @@ require (
 	github.com/ttab/elephantine v0.34.0
 	github.com/ttab/langos v0.1.1
 	github.com/ttab/mage v0.17.1
-	github.com/ttab/newsdoc v1.1.0
-	github.com/ttab/revisor v1.0.3
-	github.com/ttab/revisorschemas v1.7.2
+	github.com/ttab/newsdoc v1.1.1
+	github.com/ttab/revisor v1.0.4
+	github.com/ttab/revisorschemas v1.7.3
 	github.com/twitchtv/twirp v8.1.3+incompatible
 	github.com/urfave/cli/v3 v3.15.2
 	github.com/viccon/sturdyc v1.2.0
